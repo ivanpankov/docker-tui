@@ -42,13 +42,27 @@ pub struct ContainerRow {
     pub created: String,
 }
 
-/// One row in the images table.
+/// One row in the images table. One row per repo tag, so a multi-tag image appears several times
+/// with the same [`ImageRow::id`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageRow {
     pub id: String,
     pub tag: String,
     pub size: String,
     pub created: String,
+}
+
+impl ImageRow {
+    /// What to send to the Docker API for this row. Prefer the tag: `DELETE /images/{id}` on an
+    /// image carrying several tags is refused unless forced, while deleting by tag untags just this
+    /// row. Falls back to the ID for untagged (`<none>`) images.
+    pub fn docker_ref(&self) -> &str {
+        if self.tag.starts_with("<none>") {
+            &self.id
+        } else {
+            &self.tag
+        }
+    }
 }
 
 /// Image inspect snapshot for the Images detail panel (from `GET /images/{id}/json`).

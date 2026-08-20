@@ -32,6 +32,48 @@ pub enum ContainerDetailTab {
     Stats,
 }
 
+/// Lifecycle actions available on the containers list.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ContainerLifecycleAction {
+    Start,
+    Stop,
+    Pause,
+    Unpause,
+    Kill,
+    Remove,
+}
+
+impl ContainerLifecycleAction {
+    /// Destructive actions require an explicit confirmation before they are sent to the engine.
+    /// `Kill` delivers SIGKILL and `Remove` is issued with `force`, so neither is recoverable.
+    pub fn needs_confirmation(self) -> bool {
+        matches!(self, Self::Kill | Self::Remove)
+    }
+
+    /// Verb for the confirmation dialog title and the error banner context.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Pause => "pause",
+            Self::Unpause => "unpause",
+            Self::Kill => "kill",
+            Self::Remove => "remove",
+        }
+    }
+
+    /// One line describing what the engine will do, shown in the confirmation dialog.
+    pub fn confirm_detail(self) -> &'static str {
+        match self {
+            Self::Kill => "Sends SIGKILL immediately. The container gets no chance to shut down.",
+            Self::Remove => {
+                "Deletes the container. It is force-removed, so it is killed first if running."
+            }
+            _ => "",
+        }
+    }
+}
+
 /// High-level events merged into the main async loop.
 #[derive(Debug)]
 pub enum AppEvent {
@@ -87,7 +129,9 @@ pub enum DockerEvent {
     ImageRemoved {
         image_ref: String,
     },
-    /// Start/stop/etc. succeeded; sent immediately before [`DockerEvent::ContainersLoaded`] for that refresh only.
+    /// A container lifecycle command finished, successfully or not. Always sent, and before the
+    /// [`DockerEvent::ContainersLoaded`] that follows a success, so the UI can release the
+    /// repeat-shortcut guard without inspecting error contexts.
     ContainerLifecycleFinished,
     OperationFailed {
         context: String,

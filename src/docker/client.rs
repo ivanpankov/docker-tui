@@ -383,13 +383,29 @@ pub struct DockerClient {
 }
 
 impl DockerClient {
+    /// Connects the same way the `docker` CLI does: `DOCKER_HOST` when set, otherwise the local
+    /// socket or named pipe. Keep this in sync with [`docker_endpoint_display`], which labels the
+    /// endpoint on the dashboard.
     pub fn connect() -> Result<Self, DockerError> {
-        let inner = Docker::connect_with_socket_defaults()?;
+        let inner = Docker::connect_with_defaults()?;
         Ok(Self { inner })
     }
 
     pub fn from_inner(inner: Docker) -> Self {
         Self { inner }
+    }
+
+    /// `GET /_ping`. [`Self::connect`] only builds a client — it performs no I/O — so an
+    /// unreachable or misconfigured endpoint would otherwise surface as a stream of failed
+    /// background polls instead of one clear error at startup.
+    pub async fn ping(&self) -> Result<(), DockerError> {
+        self.inner.ping().await?;
+        Ok(())
+    }
+
+    /// The endpoint this client resolved, for error messages and the dashboard.
+    pub fn endpoint(&self) -> String {
+        docker_endpoint_display()
     }
 
     pub async fn list_containers(&self, all: bool) -> Result<Vec<ContainerRow>, DockerError> {
@@ -652,7 +668,7 @@ impl DockerClient {
                 }
             }
         }
-        rows.sort_by(|a, b| a.tag.cmp(&b.tag).then_with(|| a.tag.cmp(&b.tag)));
+        rows.sort_by(|a, b| a.tag.cmp(&b.tag).then_with(|| a.id.cmp(&b.id)));
         Ok(rows)
     }
 
@@ -924,6 +940,7 @@ impl DockerClient {
     }
 }
 
+/// Label for the dashboard's endpoint row. Mirrors [`DockerClient::connect`]'s resolution order.
 fn docker_endpoint_display() -> String {
     std::env::var("DOCKER_HOST").unwrap_or_else(|_| {
         if cfg!(windows) {

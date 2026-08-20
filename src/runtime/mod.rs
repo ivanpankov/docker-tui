@@ -10,16 +10,7 @@ use tokio::sync::mpsc;
 use crate::docker::DockerClient;
 use crate::events::{AppEvent, DockerEvent};
 
-/// Lifecycle actions from the containers list (start/stop/pause/etc.).
-#[derive(Debug, Clone, Copy)]
-pub enum ContainerLifecycleAction {
-    Start,
-    Stop,
-    Pause,
-    Unpause,
-    Kill,
-    Remove,
-}
+pub use crate::events::ContainerLifecycleAction;
 
 /// Commands sent from the UI loop to the Docker worker.
 #[derive(Debug)]
@@ -376,12 +367,13 @@ pub fn spawn_docker_worker(
                                     client.remove_container(&container_id).await
                                 }
                             };
+                            // The UI blocks repeat shortcuts until it sees
+                            // ContainerLifecycleFinished, so it must be sent on every exit path.
+                            let _ = app_tx
+                                .send(AppEvent::Docker(DockerEvent::ContainerLifecycleFinished));
                             match res {
                                 Ok(()) => match client.list_containers(true).await {
                                     Ok(rows) => {
-                                        let _ = app_tx.send(AppEvent::Docker(
-                                            DockerEvent::ContainerLifecycleFinished,
-                                        ));
                                         let _ = app_tx.send(AppEvent::Docker(
                                             DockerEvent::ContainersLoaded(rows),
                                         ));
@@ -396,17 +388,9 @@ pub fn spawn_docker_worker(
                                     }
                                 },
                                 Err(e) => {
-                                    let context = match action {
-                                        ContainerLifecycleAction::Start => "start container",
-                                        ContainerLifecycleAction::Stop => "stop container",
-                                        ContainerLifecycleAction::Pause => "pause container",
-                                        ContainerLifecycleAction::Unpause => "unpause container",
-                                        ContainerLifecycleAction::Kill => "kill container",
-                                        ContainerLifecycleAction::Remove => "remove container",
-                                    };
                                     let _ = app_tx.send(AppEvent::Docker(
                                         DockerEvent::OperationFailed {
-                                            context: context.into(),
+                                            context: format!("{} container", action.label()),
                                             message: e.to_string(),
                                         },
                                     ));

@@ -1,11 +1,12 @@
 mod state;
 
-pub use state::AppState;
+pub use state::{AppState, PendingContainerAction};
 
 use std::io::stdout;
 
 use anyhow::{Context, Result};
 use crossterm::{
+    cursor::Show,
     event::{Event, KeyCode, KeyEvent, KeyEventKind},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
@@ -21,10 +22,33 @@ use crate::runtime::{
 };
 use crate::ui;
 
+/// Undoes the terminal setup performed by [`run`]. Idempotent and infallible by design: it also
+/// runs from the panic hook, where there is nothing useful to do about a second failure.
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(stdout(), LeaveAlternateScreen, Show);
+}
+
+/// Restores the terminal before the default hook prints. Without this, a panic anywhere in the
+/// draw path leaves the user in raw mode on the alternate screen: the backtrace is painted onto a
+/// buffer that is discarded on exit, and the shell comes back with no echo.
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        default_hook(info);
+    }));
+}
+
 /// Entry point: terminal setup, channels, background tasks, and the main event loop.
 pub async fn run() -> Result<()> {
-    let docker = DockerClient::connect().context("connect to Docker socket")?;
+    let docker = DockerClient::connect().context("connect to the Docker endpoint")?;
+    docker
+        .ping()
+        .await
+        .with_context(|| format!("reach the Docker endpoint at {}", docker.endpoint()))?;
 
+    install_panic_hook();
     enable_raw_mode().context("enable raw mode")?;
     let mut stdout = stdout();
     execute!(stdout, EnterAlternateScreen).context("enter alternate screen")?;
@@ -64,9 +88,7 @@ pub async fn run() -> Result<()> {
         }
     };
 
-    disable_raw_mode().ok();
-    execute!(terminal.backend_mut(), LeaveAlternateScreen).ok();
-    terminal.show_cursor().ok();
+    restore_terminal();
 
     result
 }
@@ -81,12 +103,10 @@ fn selected_container_id(state: &AppState) -> Option<String> {
     state.containers.get(i).map(|c| c.id.clone())
 }
 
-fn selected_container_full_id(state: &AppState) -> Option<String> {
-    let i = state.table_state.selected()?;
-    state.containers.get(i).map(|c| c.full_id.clone())
-}
-
-fn try_container_lifecycle(
+/// Containers-list shortcut. Recoverable actions go straight to the worker; destructive ones
+/// ([`ContainerLifecycleAction::needs_confirmation`]) only arm a confirmation dialog, so no single
+/// keypress can kill or delete a container.
+fn request_container_lifecycle(
     state: &mut AppState,
     worker_cmd_tx: &mpsc::Sender<WorkerCommand>,
     action: ContainerLifecycleAction,
@@ -94,20 +114,45 @@ fn try_container_lifecycle(
     if state.screen != AppScreen::List || state.view != MainView::Containers {
         return;
     }
-    if state.container_action_pending.is_some() {
+    if state.container_action_pending.is_some() || state.container_action_confirm.is_some() {
         return;
     }
-    let Some(id) = selected_container_full_id(state) else {
+    let Some(c) = state
+        .table_state
+        .selected()
+        .and_then(|i| state.containers.get(i))
+    else {
         return;
     };
+    let container_id = c.full_id.clone();
+    if action.needs_confirmation() {
+        state.container_action_confirm = Some(PendingContainerAction {
+            action,
+            container_id,
+            label: format!("{} — {}", c.id, c.names),
+        });
+        return;
+    }
+    dispatch_container_lifecycle(state, worker_cmd_tx, action, container_id);
+}
+
+/// Sends the command and arms the in-flight guard, so a repeated keypress cannot queue a second
+/// one. The guard is released by [`DockerEvent::ContainerLifecycleFinished`], which the worker
+/// emits on both the success and the failure path.
+fn dispatch_container_lifecycle(
+    state: &mut AppState,
+    worker_cmd_tx: &mpsc::Sender<WorkerCommand>,
+    action: ContainerLifecycleAction,
+    container_id: String,
+) {
     if worker_cmd_tx
         .try_send(WorkerCommand::ContainerLifecycle {
-            container_id: id.clone(),
+            container_id: container_id.clone(),
             action,
         })
         .is_ok()
     {
-        state.container_action_pending = Some(id);
+        state.container_action_pending = Some(container_id);
     }
 }
 
@@ -157,48 +202,64 @@ fn request_container_stats(
     let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerStats { container_id: id });
 }
 
+/// How a confirmation dialog reads a keypress. Shared by every dialog so the answer keys stay the
+/// same wherever one appears.
+enum ConfirmKey {
+    Accept,
+    Reject,
+    Ignore,
+}
+
+fn classify_confirm_key(key: KeyEvent) -> ConfirmKey {
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => ConfirmKey::Accept,
+        KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q' | 'Q') => ConfirmKey::Reject,
+        _ => ConfirmKey::Ignore,
+    }
+}
+
 fn handle_image_delete_confirm_key(
     key: KeyEvent,
     state: &mut AppState,
     worker_cmd_tx: &mpsc::Sender<WorkerCommand>,
 ) -> LoopCtl {
-    match key.code {
-        KeyCode::Esc => {
-            state.image_delete_confirm = false;
-        }
-        KeyCode::Enter => {
-            if let Some(id) = state.image_detail_ref.clone() {
-                if worker_cmd_tx
+    match classify_confirm_key(key) {
+        ConfirmKey::Reject => state.image_delete_confirm = false,
+        ConfirmKey::Accept => {
+            if let Some(id) = state.image_detail_ref.clone()
+                && worker_cmd_tx
                     .try_send(WorkerCommand::RemoveImage {
                         image_ref: id.clone(),
                     })
                     .is_ok()
-                {
-                    state.image_remove_pending = Some(id);
-                    state.image_delete_confirm = false;
-                }
-            }
-        }
-        KeyCode::Char(c) => match c {
-            'n' | 'N' | 'q' | 'Q' => {
+            {
+                state.image_remove_pending = Some(id);
                 state.image_delete_confirm = false;
             }
-            'y' | 'Y' => {
-                if let Some(id) = state.image_detail_ref.clone() {
-                    if worker_cmd_tx
-                        .try_send(WorkerCommand::RemoveImage {
-                            image_ref: id.clone(),
-                        })
-                        .is_ok()
-                    {
-                        state.image_remove_pending = Some(id);
-                        state.image_delete_confirm = false;
-                    }
-                }
+        }
+        ConfirmKey::Ignore => {}
+    }
+    LoopCtl::Continue
+}
+
+fn handle_container_action_confirm_key(
+    key: KeyEvent,
+    state: &mut AppState,
+    worker_cmd_tx: &mpsc::Sender<WorkerCommand>,
+) -> LoopCtl {
+    match classify_confirm_key(key) {
+        ConfirmKey::Reject => state.container_action_confirm = None,
+        ConfirmKey::Accept => {
+            if let Some(pending) = state.container_action_confirm.take() {
+                dispatch_container_lifecycle(
+                    state,
+                    worker_cmd_tx,
+                    pending.action,
+                    pending.container_id,
+                );
             }
-            _ => {}
-        },
-        _ => {}
+        }
+        ConfirmKey::Ignore => {}
     }
     LoopCtl::Continue
 }
@@ -280,14 +341,14 @@ fn handle_app_event(
                         if let Some(i) = state.table_state.selected() {
                             if let Some(im) = state.images.get(i) {
                                 let same =
-                                    state.image_detail_ref.as_deref() == Some(im.id.as_str());
+                                    state.image_detail_ref.as_deref() == Some(im.docker_ref());
                                 if !same {
                                     state.image_detail = None;
                                 }
-                                state.image_detail_ref = Some(im.id.clone());
-                                let _ = worker_cmd_tx.try_send(WorkerCommand::FetchImageInspect {
-                                    image_ref: im.id.clone(),
-                                });
+                                let image_ref = im.docker_ref().to_string();
+                                state.image_detail_ref = Some(image_ref.clone());
+                                let _ = worker_cmd_tx
+                                    .try_send(WorkerCommand::FetchImageInspect { image_ref });
                             }
                         }
                     }
@@ -390,7 +451,9 @@ fn handle_app_event(
                     state.container_action_pending = None;
                 }
                 DockerEvent::OperationFailed { context, message } => {
-                    state.container_action_pending = None;
+                    // The lifecycle guard is released only by ContainerLifecycleFinished, which
+                    // the worker sends on every exit path. Clearing it here would let an unrelated
+                    // failing poll unlock the shortcuts while a command is still in flight.
                     state.error_banner = Some(format!("{context}: {message}"));
                     if context == "inspect container"
                         && state.screen == AppScreen::Detail
@@ -450,6 +513,9 @@ fn handle_terminal(
         Event::Key(key) if key.kind == KeyEventKind::Press => {
             if state.image_delete_confirm {
                 return handle_image_delete_confirm_key(key, state, worker_cmd_tx);
+            }
+            if state.container_action_confirm.is_some() {
+                return handle_container_action_confirm_key(key, state, worker_cmd_tx);
             }
             // Quit from the main list even when the error popup is visible (otherwise q/Esc only
             // dismiss the modal and a failing background refresh can immediately show it again).
@@ -544,7 +610,7 @@ fn handle_terminal(
                 KeyCode::Char('s')
                     if state.screen == AppScreen::List && state.view == MainView::Containers =>
                 {
-                    try_container_lifecycle(
+                    request_container_lifecycle(
                         state,
                         worker_cmd_tx,
                         ContainerLifecycleAction::Start,
@@ -553,12 +619,16 @@ fn handle_terminal(
                 KeyCode::Char('t')
                     if state.screen == AppScreen::List && state.view == MainView::Containers =>
                 {
-                    try_container_lifecycle(state, worker_cmd_tx, ContainerLifecycleAction::Stop);
+                    request_container_lifecycle(
+                        state,
+                        worker_cmd_tx,
+                        ContainerLifecycleAction::Stop,
+                    );
                 }
                 KeyCode::Char('p')
                     if state.screen == AppScreen::List && state.view == MainView::Containers =>
                 {
-                    try_container_lifecycle(
+                    request_container_lifecycle(
                         state,
                         worker_cmd_tx,
                         ContainerLifecycleAction::Pause,
@@ -567,21 +637,26 @@ fn handle_terminal(
                 KeyCode::Char('u')
                     if state.screen == AppScreen::List && state.view == MainView::Containers =>
                 {
-                    try_container_lifecycle(
+                    request_container_lifecycle(
                         state,
                         worker_cmd_tx,
                         ContainerLifecycleAction::Unpause,
                     );
                 }
-                KeyCode::Char('k')
+                // Shift-K, not `k`: plain `k` is vim-style Up and must never be destructive.
+                KeyCode::Char('K')
                     if state.screen == AppScreen::List && state.view == MainView::Containers =>
                 {
-                    try_container_lifecycle(state, worker_cmd_tx, ContainerLifecycleAction::Kill);
+                    request_container_lifecycle(
+                        state,
+                        worker_cmd_tx,
+                        ContainerLifecycleAction::Kill,
+                    );
                 }
                 KeyCode::Char('d')
                     if state.screen == AppScreen::List && state.view == MainView::Containers =>
                 {
-                    try_container_lifecycle(
+                    request_container_lifecycle(
                         state,
                         worker_cmd_tx,
                         ContainerLifecycleAction::Remove,
@@ -637,7 +712,10 @@ fn handle_terminal(
                         }
                     } else if state.view == MainView::Images {
                         if let Some(i) = state.table_state.selected() {
-                            let image_ref = state.images.get(i).map(|im| im.id.clone());
+                            let image_ref = state
+                                .images
+                                .get(i)
+                                .map(|im| im.docker_ref().to_string());
                             if let Some(image_ref) = image_ref {
                                 state.image_detail_scroll = 0;
                                 state.image_detail = None;
@@ -960,4 +1038,219 @@ fn handle_terminal(
         _ => {}
     }
     LoopCtl::Continue
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::docker::types::{ContainerRow, ImageRow};
+
+    fn container(id: &str, name: &str) -> ContainerRow {
+        ContainerRow {
+            id: id.into(),
+            full_id: format!("{id}0000000000000000000000000000000000000000000000000000"),
+            names: name.into(),
+            stack: "—".into(),
+            image: "alpine".into(),
+            state: "running".into(),
+            status: "Up 1 minute".into(),
+            running: true,
+            created: "—".into(),
+        }
+    }
+
+    /// Containers list with two rows and the second one selected.
+    fn containers_list() -> AppState {
+        let mut state = AppState::new();
+        state.view = MainView::Containers;
+        state.screen = AppScreen::List;
+        state.containers = vec![container("aaaaaaaaaaaa", "first"), container("bbbbbbbbbbbb", "second")];
+        state.table_state.select(Some(1));
+        state
+    }
+
+    fn press(state: &mut AppState, tx: &mpsc::Sender<WorkerCommand>, code: KeyCode) -> LoopCtl {
+        handle_terminal(
+            Event::Key(KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)),
+            state,
+            tx,
+        )
+    }
+
+    fn channel() -> (mpsc::Sender<WorkerCommand>, mpsc::Receiver<WorkerCommand>) {
+        mpsc::channel(8)
+    }
+
+    #[test]
+    fn lowercase_k_scrolls_up_and_never_kills() {
+        let (tx, mut rx) = channel();
+        let mut state = containers_list();
+
+        press(&mut state, &tx, KeyCode::Char('k'));
+
+        assert_eq!(state.table_state.selected(), Some(0), "k must move the selection up");
+        assert!(state.container_action_confirm.is_none());
+        assert!(state.container_action_pending.is_none());
+        assert!(rx.try_recv().is_err(), "k must not send anything to the worker");
+    }
+
+    #[test]
+    fn shift_k_only_arms_a_confirmation() {
+        let (tx, mut rx) = channel();
+        let mut state = containers_list();
+
+        press(&mut state, &tx, KeyCode::Char('K'));
+
+        let pending = state.container_action_confirm.as_ref().expect("confirmation armed");
+        assert_eq!(pending.action, ContainerLifecycleAction::Kill);
+        assert!(pending.label.contains("second"), "dialog names the selected row");
+        assert_eq!(state.table_state.selected(), Some(1), "K must not move the selection");
+        assert!(rx.try_recv().is_err(), "nothing is sent before confirmation");
+    }
+
+    #[test]
+    fn d_on_the_list_only_arms_a_confirmation() {
+        let (tx, mut rx) = channel();
+        let mut state = containers_list();
+
+        press(&mut state, &tx, KeyCode::Char('d'));
+
+        assert_eq!(
+            state.container_action_confirm.as_ref().map(|p| p.action),
+            Some(ContainerLifecycleAction::Remove)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn confirming_dispatches_the_action_for_the_captured_container() {
+        let (tx, mut rx) = channel();
+        let mut state = containers_list();
+        let expected_id = state.containers[1].full_id.clone();
+
+        press(&mut state, &tx, KeyCode::Char('K'));
+        press(&mut state, &tx, KeyCode::Char('y'));
+
+        match rx.try_recv().expect("command sent after confirming") {
+            WorkerCommand::ContainerLifecycle { container_id, action } => {
+                assert_eq!(container_id, expected_id, "acts on the full engine ID");
+                assert_eq!(action, ContainerLifecycleAction::Kill);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert!(state.container_action_confirm.is_none(), "dialog closes");
+        assert_eq!(state.container_action_pending.as_ref(), Some(&expected_id));
+    }
+
+    #[test]
+    fn rejecting_sends_nothing_and_closes_the_dialog() {
+        for key in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('q')] {
+            let (tx, mut rx) = channel();
+            let mut state = containers_list();
+
+            press(&mut state, &tx, KeyCode::Char('K'));
+            let ctl = press(&mut state, &tx, key);
+
+            assert!(matches!(ctl, LoopCtl::Continue), "{key:?} must not quit the app");
+            assert!(state.container_action_confirm.is_none(), "{key:?} closes the dialog");
+            assert!(rx.try_recv().is_err(), "{key:?} sends nothing");
+        }
+    }
+
+    #[test]
+    fn navigation_keys_do_not_answer_the_dialog() {
+        let (tx, mut rx) = channel();
+        let mut state = containers_list();
+
+        press(&mut state, &tx, KeyCode::Char('K'));
+        press(&mut state, &tx, KeyCode::Char('j'));
+        press(&mut state, &tx, KeyCode::Down);
+
+        assert!(state.container_action_confirm.is_some(), "dialog still owns the keyboard");
+        assert_eq!(state.table_state.selected(), Some(1), "selection is frozen");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn recoverable_actions_dispatch_without_confirmation() {
+        let (tx, mut rx) = channel();
+        let mut state = containers_list();
+
+        press(&mut state, &tx, KeyCode::Char('s'));
+
+        assert!(state.container_action_confirm.is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerCommand::ContainerLifecycle {
+                action: ContainerLifecycleAction::Start,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn an_unrelated_failure_keeps_the_lifecycle_guard_armed() {
+        let (tx, _rx) = channel();
+        let mut state = containers_list();
+        press(&mut state, &tx, KeyCode::Char('s'));
+        assert!(state.container_action_pending.is_some());
+
+        handle_app_event(
+            AppEvent::Docker(DockerEvent::OperationFailed {
+                context: "dashboard".into(),
+                message: "boom".into(),
+            }),
+            &mut state,
+            &tx,
+        );
+
+        assert!(
+            state.container_action_pending.is_some(),
+            "a failing poll must not unlock the shortcuts mid-command"
+        );
+
+        handle_app_event(
+            AppEvent::Docker(DockerEvent::ContainerLifecycleFinished),
+            &mut state,
+            &tx,
+        );
+        assert!(state.container_action_pending.is_none(), "the worker releases the guard");
+    }
+
+    #[test]
+    fn lifecycle_shortcuts_are_inert_outside_the_containers_list() {
+        for view in [MainView::Images, MainView::Volumes, MainView::Networks] {
+            let (tx, mut rx) = channel();
+            let mut state = containers_list();
+            state.view = view;
+
+            press(&mut state, &tx, KeyCode::Char('K'));
+
+            assert!(state.container_action_confirm.is_none(), "{view:?}");
+            assert!(rx.try_recv().is_err(), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn image_rows_are_addressed_by_tag_and_fall_back_to_id() {
+        let tagged = ImageRow {
+            id: "abc123456789".into(),
+            tag: "alpine:latest".into(),
+            size: "8 MB".into(),
+            created: "—".into(),
+        };
+        assert_eq!(tagged.docker_ref(), "alpine:latest");
+
+        let untagged = ImageRow {
+            tag: "<none>".into(),
+            ..tagged.clone()
+        };
+        assert_eq!(untagged.docker_ref(), "abc123456789");
+
+        let dangling = ImageRow {
+            tag: "<none>:<none>".into(),
+            ..tagged
+        };
+        assert_eq!(dangling.docker_ref(), "abc123456789");
+    }
 }

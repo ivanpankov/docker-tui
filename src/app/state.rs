@@ -5,7 +5,18 @@ use crate::docker::types::{
     ImageDetailSnapshot, ImageRow, NetworkAttachedContainerRow, NetworkRow,
     VolumeContainerMountRow, VolumeRow,
 };
-use crate::events::{AppScreen, ContainerDetailTab, MainView};
+use crate::events::{AppScreen, ContainerDetailTab, ContainerLifecycleAction, MainView};
+
+/// A destructive container action waiting on the user's confirmation. Held instead of being sent
+/// straight to the worker so `K` (kill) and `d` (remove) cannot fire on a single keypress.
+pub struct PendingContainerAction {
+    pub action: ContainerLifecycleAction,
+    /// Full engine ID, as required by [`crate::runtime::WorkerCommand::ContainerLifecycle`].
+    pub container_id: String,
+    /// `<short id> — <names>` for the dialog, captured when the key was pressed so a background
+    /// refresh reordering the list cannot change what the dialog claims to act on.
+    pub label: String,
+}
 
 /// UI and data snapshot for one frame.
 pub struct AppState {
@@ -49,6 +60,9 @@ pub struct AppState {
     pub container_action_pending: Option<String>,
     /// `d` on image detail opened the delete confirmation dialog (blocks interaction until dismissed).
     pub image_delete_confirm: bool,
+    /// `K` or `d` on the containers list opened a confirmation dialog (blocks interaction until
+    /// dismissed). `None` when no destructive container action is awaiting confirmation.
+    pub container_action_confirm: Option<PendingContainerAction>,
     /// `None` until [`crate::events::DockerEvent::NetworkContainersLoaded`] for the open network (non-system only).
     pub network_containers: Option<Vec<NetworkAttachedContainerRow>>,
     /// Network ID that [`Self::network_containers`] belongs to (stale-while-revalidate on list refresh).
@@ -107,6 +121,7 @@ impl AppState {
             image_remove_pending: None,
             container_action_pending: None,
             image_delete_confirm: false,
+            container_action_confirm: None,
             network_containers: None,
             network_containers_network_id: None,
             network_containers_table_state: TableState::default(),
@@ -160,6 +175,7 @@ impl AppState {
         self.image_detail = None;
         self.image_detail_ref = None;
         self.image_delete_confirm = false;
+        self.container_action_confirm = None;
         self.container_action_pending = None;
         *self.table_state.offset_mut() = 0;
         let len = self.selected_len();
@@ -267,6 +283,7 @@ impl AppState {
         self.image_detail = None;
         self.image_detail_ref = None;
         self.image_delete_confirm = false;
+        self.container_action_confirm = None;
         self.volume_mount_users = None;
         self.volume_mount_users_volume = None;
         self.volume_mount_users_table_state = TableState::default();

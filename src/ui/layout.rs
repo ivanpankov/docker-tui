@@ -44,6 +44,12 @@ fn footer_lines(state: &AppState) -> Vec<Line<'static>> {
     if state.image_delete_confirm {
         return vec![footer_single_line("Enter/y: delete · Esc/n/q: cancel")];
     }
+    if let Some(pending) = &state.container_action_confirm {
+        return vec![footer_single_line(&format!(
+            "Enter/y: {} · Esc/n/q: cancel",
+            pending.action.label()
+        ))];
+    }
     if state.screen == AppScreen::Detail && state.view == MainView::Volumes {
         return vec![volume_detail_footer_line(state)];
     }
@@ -67,7 +73,7 @@ fn footer_lines(state: &AppState) -> Vec<Line<'static>> {
         return vec![
             footer_single_line(&state.status_line),
             footer_single_line(
-                "s: start · t: stop · p: pause · u: unpause · k: kill · d: remove",
+                "s: start · t: stop · p: pause · u: unpause · K: kill (confirm) · d: remove (confirm)",
             ),
         ];
     }
@@ -165,6 +171,23 @@ pub fn draw(frame: &mut Frame<'_>, state: &mut AppState) {
     }
     if state.image_delete_confirm {
         render_image_delete_confirm_popup(frame, body_area, state);
+    }
+    if let Some(pending) = &state.container_action_confirm {
+        let title = format!(" {} container? ", capitalize_first(pending.action.label()));
+        let body = format!(
+            "{}\n\nContainer: {}\n\nEnter or y: confirm · Esc, n, or q: cancel",
+            pending.action.confirm_detail(),
+            pending.label,
+        );
+        render_confirm_popup(frame, body_area, &title, &body);
+    }
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
 }
 
@@ -1421,7 +1444,7 @@ fn render_detail_placeholder(frame: &mut Frame<'_>, area: Rect, state: &AppState
     if state.view == MainView::Containers {
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(
-            "Planned: s start · t stop · k kill · r restart · p pause · u resume · d remove (confirm)",
+            "On the list: s start · t stop · p pause · u resume · K kill · d remove · Planned: r restart",
             Style::default().fg(Color::Rgb(90, 100, 120)),
         )));
     }
@@ -1563,7 +1586,9 @@ fn render_error_popup(frame: &mut Frame<'_>, area: Rect, msg: &str) {
     frame.render_widget(p, popup_area);
 }
 
-fn render_image_delete_confirm_popup(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+/// Centred yellow-bordered modal used by every destructive-action confirmation, so they are
+/// visually identical wherever one appears.
+fn render_confirm_popup(frame: &mut Frame<'_>, area: Rect, title: &str, body: &str) {
     let vertical = Layout::vertical([
         Constraint::Percentage(18),
         Constraint::Length(16),
@@ -1584,22 +1609,35 @@ fn render_image_delete_confirm_popup(frame: &mut Frame<'_>, area: Rect, state: &
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Yellow))
         .title(Span::styled(
-            " Delete image? ",
+            title.to_string(),
             Style::default().fg(Color::Yellow),
         ));
 
-    let id_line = state.image_detail_ref.as_deref().unwrap_or("—");
+    let p = Paragraph::new(body.to_string())
+        .wrap(Wrap { trim: true })
+        .block(block);
+
+    frame.render_widget(p, popup_area);
+}
+
+fn render_image_delete_confirm_popup(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    // Prefer the real ID from inspect; image_detail_ref is the row's tag when it has one.
+    let id_line = state
+        .image_detail
+        .as_ref()
+        .map(|d| d.id.as_str())
+        .or(state.image_detail_ref.as_deref())
+        .unwrap_or("—");
     let tags = state
         .image_detail
         .as_ref()
         .map(|d| d.tags.as_str())
         .unwrap_or("—");
-    let text = format!(
-        "This cannot be undone.\n\nID: {id_line}\nTags: {tags}\n\nEnter or y: delete · Esc, n, or q: cancel"
+    let deleting = state.image_detail_ref.as_deref().unwrap_or("—");
+    let body = format!(
+        "This cannot be undone.\n\nDeleting: {deleting}\nID: {id_line}\nTags: {tags}\n\nEnter or y: delete · Esc, n, or q: cancel"
     );
-    let p = Paragraph::new(text).wrap(Wrap { trim: true }).block(block);
-
-    frame.render_widget(p, popup_area);
+    render_confirm_popup(frame, area, " Delete image? ", &body);
 }
 
 fn render_containers_table(frame: &mut Frame<'_>, area: Rect, state: &mut AppState) {
