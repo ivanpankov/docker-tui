@@ -1,6 +1,18 @@
-mod layout;
+//! Rendering, split by what each module draws.
+//!
+//! `chrome` owns the frame: tab strip, footer, and which view gets the body. `text` and `panel`
+//! hold the shared formatting and widget builders. The rest render one tab each.
 
-pub use layout::draw;
+mod chrome;
+mod containers;
+mod dashboard;
+mod images;
+mod networks;
+mod panel;
+mod text;
+mod volumes;
+
+pub use chrome::draw;
 
 #[cfg(test)]
 mod render_tests {

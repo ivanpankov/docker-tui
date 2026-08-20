@@ -558,8 +558,7 @@ impl DockerClient {
             .inner
             .inspect_container(container_id, None::<InspectContainerOptions>)
             .await?;
-        let inspect_json =
-            serde_json::to_string_pretty(&ins).map_err(|e| DockerError::Json(e.to_string()))?;
+        let inspect_json = serde_json::to_string_pretty(&ins)?;
         let started_at = format_container_started_at_display(
             ins.state.as_ref().and_then(|s| s.started_at.as_ref()),
         );
@@ -614,7 +613,7 @@ impl DockerClient {
         let mut stream = self.inner.stats(container_id, options);
         match stream.next().await {
             Some(item) => Ok(format_container_stats(&item?)),
-            None => Err(DockerError::Stats("no stats returned".into())),
+            None => Err(DockerError::NoStats),
         }
     }
 

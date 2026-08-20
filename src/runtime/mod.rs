@@ -412,9 +412,7 @@ mod tests {
         let ok = forward(
             &tx,
             "list images",
-            async {
-                Err::<Vec<crate::docker::types::ImageRow>, _>(DockerError::Stats("nope".into()))
-            },
+            async { Err::<Vec<crate::docker::types::ImageRow>, _>(DockerError::NoStats) },
             DockerEvent::ImagesLoaded,
         )
         .await;
@@ -424,7 +422,10 @@ mod tests {
             AppEvent::Docker(ev) => match *ev {
                 DockerEvent::OperationFailed { context, message } => {
                     assert_eq!(context, "list images", "context reaches the error banner");
-                    assert!(message.contains("nope"));
+                    assert!(
+                        message.contains("no sample"),
+                        "the error's Display text reaches the banner: {message}"
+                    );
                 }
                 other => panic!("unexpected: {other:?}"),
             },
