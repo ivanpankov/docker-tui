@@ -79,8 +79,17 @@ impl ContainerLifecycleAction {
 pub enum AppEvent {
     /// Raw terminal input (keys, resize, paste).
     Terminal(Event),
-    /// Results and signals from the Docker worker.
-    Docker(DockerEvent),
+    /// Results and signals from the Docker worker. Boxed: a `DockerEvent` carrying a dashboard
+    /// snapshot is over 400 bytes against 24 for a terminal event, and terminal events are the
+    /// overwhelming majority of what goes through the queue.
+    Docker(Box<DockerEvent>),
+}
+
+impl AppEvent {
+    /// Wraps a worker event, boxing it as [`AppEvent::Docker`] requires.
+    pub fn docker(event: DockerEvent) -> Self {
+        Self::Docker(Box::new(event))
+    }
 }
 
 /// Background Docker operations report through these variants.

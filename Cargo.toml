@@ -2,6 +2,12 @@
 name = "docker-tui"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal UI for supervising a Docker engine: containers, images, networks, and volumes"
+license = "MIT"
+repository = "https://github.com/ivanpankov/docker-tui"
+readme = "README.md"
+keywords = ["docker", "tui", "terminal", "containers", "ratatui"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 anyhow = "1"
@@ -14,3 +20,21 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2"
+
+# The tree is clean under both of these, so they are denied rather than warned: a warning in a
+# codebase that already has none is just a warning nobody sees.
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[profile.release]
+# A TUI ships as a single binary that users download, so trade build time for size and speed.
+# Unwinding is kept, and only debug info is stripped rather than all symbols: the panic hook in
+# app::run exists to give users a readable backtrace, and `panic = "abort"` plus a full `strip`
+# would leave them with a bare SIGABRT and no frame names.
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

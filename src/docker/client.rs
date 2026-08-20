@@ -729,8 +729,8 @@ impl DockerClient {
         let mut rows: Vec<NetworkAttachedContainerRow> = net
             .containers
             .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(_k, c)| {
+            .into_values()
+            .filter_map(|c| {
                 let name = c
                     .name
                     .as_deref()
@@ -833,10 +833,10 @@ impl DockerClient {
 
         if let Ok(services) = self.inner.list_services(None::<ListServicesOptions>).await {
             for s in services {
-                if let Some(spec) = s.spec {
-                    if let Some(lbl) = spec.labels {
-                        insert_stack_name_from_labels(&lbl, &mut stack_names);
-                    }
+                if let Some(spec) = s.spec
+                    && let Some(lbl) = spec.labels
+                {
+                    insert_stack_name_from_labels(&lbl, &mut stack_names);
                 }
             }
         }
@@ -1282,7 +1282,10 @@ mod tests {
                     mount("volume", Some("other"), "/srv", Some(true)),
                 ],
             ),
-            container("db", vec![mount("volume", Some("data"), "/mnt", Some(false))]),
+            container(
+                "db",
+                vec![mount("volume", Some("data"), "/mnt", Some(false))],
+            ),
         ];
 
         let rows = volume_mount_rows_from_containers(&containers, "data");
@@ -1298,7 +1301,10 @@ mod tests {
     #[test]
     fn volume_mount_rows_include_cluster_volumes_and_skip_unnamed_containers() {
         let containers = vec![
-            container("swarm-task", vec![mount("cluster", Some("data"), "/d", None)]),
+            container(
+                "swarm-task",
+                vec![mount("cluster", Some("data"), "/d", None)],
+            ),
             ContainerSummary {
                 names: None,
                 mounts: Some(vec![mount("volume", Some("data"), "/d", None)]),
@@ -1310,14 +1316,23 @@ mod tests {
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].container_name, "swarm-task");
-        assert_eq!(rows[0].read_only, "—", "RW absent and no Mode to infer from");
+        assert_eq!(
+            rows[0].read_only, "—",
+            "RW absent and no Mode to infer from"
+        );
     }
 
     #[test]
     fn volume_ref_counts_report_zero_for_volumes_nothing_mounts() {
         let volumes = vec![
-            Volume { name: "used".into(), ..Default::default() },
-            Volume { name: "unused".into(), ..Default::default() },
+            Volume {
+                name: "used".into(),
+                ..Default::default()
+            },
+            Volume {
+                name: "unused".into(),
+                ..Default::default()
+            },
         ];
         let containers = vec![
             container("a", vec![mount("volume", Some("used"), "/x", Some(true))]),
@@ -1327,7 +1342,11 @@ mod tests {
 
         let counts = volume_ref_counts_from_containers(&volumes, &containers);
 
-        assert_eq!(counts.get("used"), Some(&2), "counts every mounting container");
+        assert_eq!(
+            counts.get("used"),
+            Some(&2),
+            "counts every mounting container"
+        );
         assert_eq!(
             counts.get("unused"),
             Some(&0),
@@ -1379,14 +1398,25 @@ mod tests {
         assert_eq!(v4_gw, "172.18.0.1");
         assert_eq!(v6_sub, "fd00::/64");
         assert_eq!(v6_gw, "fd00::1");
-        assert_eq!(ipam_columns(&None), ("—".into(), "—".into(), "—".into(), "—".into()));
+        assert_eq!(
+            ipam_columns(&None),
+            ("—".into(), "—".into(), "—".into(), "—".into())
+        );
     }
 
     #[test]
     fn image_layers_are_ordered_base_first() {
         let history = vec![
-            ImageHistoryResponseItem { created_by: "newest".into(), size: 10, ..Default::default() },
-            ImageHistoryResponseItem { created_by: "oldest".into(), size: 20, ..Default::default() },
+            ImageHistoryResponseItem {
+                created_by: "newest".into(),
+                size: 10,
+                ..Default::default()
+            },
+            ImageHistoryResponseItem {
+                created_by: "oldest".into(),
+                size: 20,
+                ..Default::default()
+            },
         ];
 
         let layers = image_layers_from_history(history);
@@ -1400,8 +1430,14 @@ mod tests {
     #[test]
     fn system_networks_sort_ahead_of_user_networks() {
         let rows = network_rows_from_list(vec![
-            Network { name: Some("app_net".into()), ..Default::default() },
-            Network { name: Some("bridge".into()), ..Default::default() },
+            Network {
+                name: Some("app_net".into()),
+                ..Default::default()
+            },
+            Network {
+                name: Some("bridge".into()),
+                ..Default::default()
+            },
         ]);
         assert_eq!(rows[0].name, "bridge");
         assert!(rows[0].is_system);

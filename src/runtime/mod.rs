@@ -83,11 +83,11 @@ where
 {
     match call.await {
         Ok(value) => {
-            let _ = app_tx.send(AppEvent::Docker(to_event(value)));
+            let _ = app_tx.send(AppEvent::docker(to_event(value)));
             true
         }
         Err(e) => {
-            let _ = app_tx.send(AppEvent::Docker(DockerEvent::OperationFailed {
+            let _ = app_tx.send(AppEvent::docker(DockerEvent::OperationFailed {
                 context: context.to_string(),
                 message: e.to_string(),
             }));
@@ -138,11 +138,14 @@ pub fn spawn_docker_worker(
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        async fn push_lists(
-            client: &DockerClient,
-            app_tx: &mpsc::UnboundedSender<AppEvent>,
-        ) {
-            forward(app_tx, "dashboard", client.load_dashboard(), DockerEvent::DashboardLoaded).await;
+        async fn push_lists(client: &DockerClient, app_tx: &mpsc::UnboundedSender<AppEvent>) {
+            forward(
+                app_tx,
+                "dashboard",
+                client.load_dashboard(),
+                DockerEvent::DashboardLoaded,
+            )
+            .await;
             forward(
                 app_tx,
                 "list containers",
@@ -150,7 +153,13 @@ pub fn spawn_docker_worker(
                 DockerEvent::ContainersLoaded,
             )
             .await;
-            forward(app_tx, "list images", client.list_images(), DockerEvent::ImagesLoaded).await;
+            forward(
+                app_tx,
+                "list images",
+                client.list_images(),
+                DockerEvent::ImagesLoaded,
+            )
+            .await;
             forward(
                 app_tx,
                 "list networks",
@@ -158,7 +167,13 @@ pub fn spawn_docker_worker(
                 DockerEvent::NetworksLoaded,
             )
             .await;
-            forward(app_tx, "list volumes", client.list_volumes(), DockerEvent::VolumesLoaded).await;
+            forward(
+                app_tx,
+                "list volumes",
+                client.list_volumes(),
+                DockerEvent::VolumesLoaded,
+            )
+            .await;
         }
 
         push_lists(&client, &app_tx).await;
@@ -251,7 +266,7 @@ pub fn spawn_docker_worker(
                                 Ok(()) => {
                                     // Close detail before VolumesLoaded so we do not re-fetch
                                     // mounts while still on the detail screen for the deleted name.
-                                    let _ = app_tx.send(AppEvent::Docker(
+                                    let _ = app_tx.send(AppEvent::docker(
                                         DockerEvent::VolumeRemoved { name },
                                     ));
                                     forward(
@@ -263,7 +278,7 @@ pub fn spawn_docker_worker(
                                     .await;
                                 }
                                 Err(e) => {
-                                    let _ = app_tx.send(AppEvent::Docker(
+                                    let _ = app_tx.send(AppEvent::docker(
                                         DockerEvent::OperationFailed {
                                             context: "remove volume".into(),
                                             message: explain_volume_in_use(e.to_string()),
@@ -275,7 +290,7 @@ pub fn spawn_docker_worker(
                         WorkerCommand::RemoveImage { image_ref } => {
                             match client.remove_image(&image_ref).await {
                                 Ok(()) => {
-                                    let _ = app_tx.send(AppEvent::Docker(
+                                    let _ = app_tx.send(AppEvent::docker(
                                         DockerEvent::ImageRemoved { image_ref },
                                     ));
                                     forward(
@@ -287,7 +302,7 @@ pub fn spawn_docker_worker(
                                     .await;
                                 }
                                 Err(e) => {
-                                    let _ = app_tx.send(AppEvent::Docker(
+                                    let _ = app_tx.send(AppEvent::docker(
                                         DockerEvent::OperationFailed {
                                             context: "remove image".into(),
                                             message: e.to_string(),
@@ -323,7 +338,7 @@ pub fn spawn_docker_worker(
                             // The UI blocks repeat shortcuts until it sees
                             // ContainerLifecycleFinished, so it must be sent on every exit path.
                             let _ = app_tx
-                                .send(AppEvent::Docker(DockerEvent::ContainerLifecycleFinished));
+                                .send(AppEvent::docker(DockerEvent::ContainerLifecycleFinished));
                             match res {
                                 Ok(()) => {
                                     forward(
@@ -335,7 +350,7 @@ pub fn spawn_docker_worker(
                                     .await;
                                 }
                                 Err(e) => {
-                                    let _ = app_tx.send(AppEvent::Docker(
+                                    let _ = app_tx.send(AppEvent::docker(
                                         DockerEvent::OperationFailed {
                                             context: format!("{} container", action.label()),
                                             message: e.to_string(),
@@ -357,9 +372,7 @@ mod tests {
 
     #[test]
     fn in_use_rejections_get_actionable_advice() {
-        let msg = explain_volume_in_use(
-            "Docker API: volume is in use - [abc123]".into(),
-        );
+        let msg = explain_volume_in_use("Docker API: volume is in use - [abc123]".into());
         assert!(msg.starts_with("Cannot remove: volume is still in use by a container."));
         assert!(msg.contains("abc123"), "keeps the engine's original text");
 
@@ -384,7 +397,10 @@ mod tests {
 
         assert!(ok);
         match rx.try_recv().expect("event sent") {
-            AppEvent::Docker(DockerEvent::ImagesLoaded(rows)) => assert!(rows.is_empty()),
+            AppEvent::Docker(ev) => match *ev {
+                DockerEvent::ImagesLoaded(rows) => assert!(rows.is_empty()),
+                other => panic!("unexpected: {other:?}"),
+            },
             other => panic!("unexpected: {other:?}"),
         }
     }
@@ -396,17 +412,22 @@ mod tests {
         let ok = forward(
             &tx,
             "list images",
-            async { Err::<Vec<crate::docker::types::ImageRow>, _>(DockerError::Stats("nope".into())) },
+            async {
+                Err::<Vec<crate::docker::types::ImageRow>, _>(DockerError::Stats("nope".into()))
+            },
             DockerEvent::ImagesLoaded,
         )
         .await;
 
         assert!(!ok);
         match rx.try_recv().expect("failure reported") {
-            AppEvent::Docker(DockerEvent::OperationFailed { context, message }) => {
-                assert_eq!(context, "list images", "context reaches the error banner");
-                assert!(message.contains("nope"));
-            }
+            AppEvent::Docker(ev) => match *ev {
+                DockerEvent::OperationFailed { context, message } => {
+                    assert_eq!(context, "list images", "context reaches the error banner");
+                    assert!(message.contains("nope"));
+                }
+                other => panic!("unexpected: {other:?}"),
+            },
             other => panic!("unexpected: {other:?}"),
         }
     }

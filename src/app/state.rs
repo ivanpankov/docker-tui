@@ -203,7 +203,6 @@ impl AppState {
             .select((self.selected_len() > 0).then_some(0));
     }
 
-
     /// Resolves a scroll key against whatever the current screen actually scrolls: a detail text
     /// panel, a detail table, the dashboard, or the list selection. Previously each of the six
     /// keys re-derived this with its own copy of the same view/tab ladder.
@@ -276,7 +275,6 @@ impl AppState {
         };
         self.table_state.select(Some(next.min(last)));
     }
-
 
     pub fn clamp_selection(&mut self) {
         let len = self.selected_len();
@@ -358,7 +356,6 @@ impl AppState {
         self.container_stats_scroll = 0;
     }
 
-
     /// Opens detail when on a resource tab with a selected row. Returns false if nothing opened.
     pub fn open_detail(&mut self) -> bool {
         if self.view == MainView::Dashboard || self.selected_len() == 0 {
@@ -367,8 +364,6 @@ impl AppState {
         self.screen = AppScreen::Detail;
         true
     }
-
-    /// Scroll the "Containers using volume" table by `delta` rows (`delta` may be negative).
 
     /// Whether `d` may remove the open volume: only when mounts are loaded and no container uses it.
     pub fn volume_delete_enabled(&self) -> bool {
@@ -440,7 +435,11 @@ mod tests {
         state.scroll(Scroll::LineDown);
         assert_eq!(state.table_state.selected(), Some(2));
         state.scroll(Scroll::LineDown);
-        assert_eq!(state.table_state.selected(), Some(2), "clamps at the bottom");
+        assert_eq!(
+            state.table_state.selected(),
+            Some(2),
+            "clamps at the bottom"
+        );
     }
 
     #[test]
@@ -448,7 +447,11 @@ mod tests {
         let mut state = list_of(20);
 
         state.scroll(Scroll::PageDown);
-        assert_eq!(state.table_state.selected(), Some(4), "one viewport of 4 rows");
+        assert_eq!(
+            state.table_state.selected(),
+            Some(4),
+            "one viewport of 4 rows"
+        );
         state.scroll(Scroll::PageUp);
         assert_eq!(state.table_state.selected(), Some(0));
     }
@@ -487,7 +490,11 @@ mod tests {
         state.scroll(Scroll::LineUp);
         assert_eq!(state.dashboard_scroll, 0, "saturates at the top");
         state.scroll(Scroll::End);
-        assert_eq!(state.dashboard_scroll, usize::MAX, "renderer clamps the sentinel");
+        assert_eq!(
+            state.dashboard_scroll,
+            usize::MAX,
+            "renderer clamps the sentinel"
+        );
     }
 
     #[test]
@@ -502,7 +509,9 @@ mod tests {
                 (|s: &AppState| s.container_detail_scroll) as fn(&AppState) -> usize,
             ),
             (ContainerDetailTab::Logs, |s| s.container_logs_scroll),
-            (ContainerDetailTab::Inspect, |s| s.container_inspect_json_scroll),
+            (ContainerDetailTab::Inspect, |s| {
+                s.container_inspect_json_scroll
+            }),
             (ContainerDetailTab::Stats, |s| s.container_stats_scroll),
         ] {
             state.container_detail_tab = tab;
@@ -553,7 +562,11 @@ mod tests {
         assert_eq!(state.network_containers_table_state.offset(), 1);
 
         state.scroll(Scroll::PageDown);
-        assert_eq!(state.network_containers_table_state.offset(), 4, "one viewport of 3");
+        assert_eq!(
+            state.network_containers_table_state.offset(),
+            4,
+            "one viewport of 3"
+        );
 
         state.scroll(Scroll::End);
         assert_eq!(
@@ -581,7 +594,11 @@ mod tests {
 
         state.volume_mount_users = Some(vec![]);
         state.scroll(Scroll::PageDown);
-        assert_eq!(state.volume_mount_users_table_state.offset(), 0, "no rows to show");
+        assert_eq!(
+            state.volume_mount_users_table_state.offset(),
+            0,
+            "no rows to show"
+        );
     }
 
     #[test]

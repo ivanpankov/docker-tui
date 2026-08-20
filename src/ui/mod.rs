@@ -4,7 +4,7 @@ pub use layout::draw;
 
 #[cfg(test)]
 mod render_tests {
-    use super::*;
+
     use crate::app::{AppState, PendingContainerAction};
     use crate::docker::types::ContainerRow;
     use crate::events::{AppScreen, ContainerLifecycleAction, MainView};
@@ -46,7 +46,10 @@ mod render_tests {
     fn containers_footer_advertises_shift_k_for_kill() {
         let mut state = containers_list();
         let frame = render(&mut state);
-        assert!(frame.contains("K: kill"), "footer must show the new binding");
+        assert!(
+            frame.contains("K: kill"),
+            "footer must show the new binding"
+        );
         assert!(
             !frame.contains("· k: kill"),
             "footer must not still advertise lowercase k"
@@ -57,7 +60,10 @@ mod render_tests {
     fn global_hints_reach_the_footer() {
         let mut state = containers_list();
         let frame = render(&mut state);
-        assert!(frame.contains("Enter: details"), "global hints are rendered");
+        assert!(
+            frame.contains("Enter: details"),
+            "global hints are rendered"
+        );
         assert!(frame.contains("q: quit"));
     }
 
@@ -85,7 +91,10 @@ mod render_tests {
             label: "aaaaaaaaaaaa — web".into(),
         });
         let frame = render(&mut state);
-        assert!(frame.contains("Remove container?"), "dialog title: {frame:?}");
+        assert!(
+            frame.contains("Remove container?"),
+            "dialog title: {frame:?}"
+        );
         assert!(frame.contains("force-removed"));
     }
 }

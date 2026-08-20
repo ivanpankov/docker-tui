@@ -758,7 +758,9 @@ fn render_container_logs_tab(frame: &mut Frame<'_>, area: Rect, state: &mut AppS
     frame.render_widget(paragraph, area);
 
     let content_len = if max_scroll == 0 { 1 } else { max_scroll + 1 };
-    let position = state.container_logs_scroll.min(content_len.saturating_sub(1));
+    let position = state
+        .container_logs_scroll
+        .min(content_len.saturating_sub(1));
 
     let mut scrollbar_state = ScrollbarState::new(content_len)
         .position(position)
@@ -807,7 +809,9 @@ fn render_container_inspect_tab(frame: &mut Frame<'_>, area: Rect, state: &mut A
     frame.render_widget(paragraph, area);
 
     let content_len = if max_scroll == 0 { 1 } else { max_scroll + 1 };
-    let position = state.container_inspect_json_scroll.min(content_len.saturating_sub(1));
+    let position = state
+        .container_inspect_json_scroll
+        .min(content_len.saturating_sub(1));
 
     let mut scrollbar_state = ScrollbarState::new(content_len)
         .position(position)
@@ -863,7 +867,9 @@ fn render_container_stats_tab(frame: &mut Frame<'_>, area: Rect, state: &mut App
     frame.render_widget(paragraph, area);
 
     let content_len = if max_scroll == 0 { 1 } else { max_scroll + 1 };
-    let position = state.container_stats_scroll.min(content_len.saturating_sub(1));
+    let position = state
+        .container_stats_scroll
+        .min(content_len.saturating_sub(1));
 
     let mut scrollbar_state = ScrollbarState::new(content_len)
         .position(position)
@@ -900,7 +906,9 @@ fn render_container_detail_details_tab(frame: &mut Frame<'_>, area: Rect, state:
     frame.render_widget(paragraph, area);
 
     let content_len = if max_scroll == 0 { 1 } else { max_scroll + 1 };
-    let position = state.container_detail_scroll.min(content_len.saturating_sub(1));
+    let position = state
+        .container_detail_scroll
+        .min(content_len.saturating_sub(1));
 
     let mut scrollbar_state = ScrollbarState::new(content_len)
         .position(position)
@@ -1125,11 +1133,7 @@ fn container_status_inner_lines(
     vec![
         dashboard_kv_line_max("State", &c.state, text_cols),
         dashboard_kv_line_max("Status", &c.status, text_cols),
-        dashboard_kv_line_max(
-            "Running",
-            if c.running { "Yes" } else { "No" },
-            text_cols,
-        ),
+        dashboard_kv_line_max("Running", if c.running { "Yes" } else { "No" }, text_cols),
         dashboard_kv_line_max("Created", &c.created, text_cols),
         dashboard_kv_line_max("Start time", start_time, text_cols),
     ]
@@ -1196,10 +1200,10 @@ fn image_detail_tags_display(state: &AppState) -> String {
     if let Some(d) = &state.image_detail {
         return d.tags.clone();
     }
-    if let Some(i) = state.table_state.selected() {
-        if let Some(im) = state.images.get(i) {
-            return im.tag.clone();
-        }
+    if let Some(i) = state.table_state.selected()
+        && let Some(im) = state.images.get(i)
+    {
+        return im.tag.clone();
     }
     "—".into()
 }
@@ -1390,7 +1394,7 @@ fn bordered_panel_from_inner_lines(
 
     let title_part = format!(" {title} ");
     let fill_count = inner_w.saturating_sub(title_part.chars().count());
-    let top = format!("┌{}{}┐", title_part, "─".repeat(fill_count.max(0)));
+    let top = format!("┌{}{}┐", title_part, "─".repeat(fill_count));
 
     let mut out = vec![Line::from(Span::styled(top, Style::default().fg(box_fg)))];
 
@@ -1583,9 +1587,8 @@ fn render_error_popup(frame: &mut Frame<'_>, area: Rect, msg: &str) {
         .border_style(Style::default().fg(Color::Red))
         .title(Span::styled(" Error ", Style::default().fg(Color::Red)));
 
-    let text = format!(
-        "{msg}\n\nEnter or Space: dismiss · On the main list, q or Esc exits the app"
-    );
+    let text =
+        format!("{msg}\n\nEnter or Space: dismiss · On the main list, q or Esc exits the app");
     let p = Paragraph::new(text).wrap(Wrap { trim: true }).block(block);
 
     frame.render_widget(p, popup_area);

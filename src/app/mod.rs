@@ -14,8 +14,8 @@ use crossterm::{
 use ratatui::{Terminal, backend::CrosstermBackend, widgets::TableState};
 use tokio::sync::mpsc;
 
-use crate::docker::types::{ContainerInspectSnapshot, ContainerStatsSnapshot};
 use crate::docker::DockerClient;
+use crate::docker::types::{ContainerInspectSnapshot, ContainerStatsSnapshot};
 use crate::events::{AppEvent, AppScreen, ContainerDetailTab, DockerEvent, MainView};
 use crate::runtime::{
     ContainerLifecycleAction, WorkerCommand, spawn_docker_worker, spawn_input_forwarder,
@@ -171,12 +171,11 @@ fn request_container_logs(
     let Some(id) = selected_container_id(state) else {
         return;
     };
-    if !force {
-        if state.container_logs_for_id.as_deref() == Some(id.as_str())
-            && state.container_logs.is_some()
-        {
-            return;
-        }
+    if !force
+        && state.container_logs_for_id.as_deref() == Some(id.as_str())
+        && state.container_logs.is_some()
+    {
+        return;
     }
     state.container_logs = None;
     state.container_logs_for_id = None;
@@ -194,12 +193,11 @@ fn request_container_stats(
     let Some(id) = selected_container_id(state) else {
         return;
     };
-    if !force {
-        if state.container_stats_for_id.as_deref() == Some(id.as_str())
-            && state.container_stats.is_some()
-        {
-            return;
-        }
+    if !force
+        && state.container_stats_for_id.as_deref() == Some(id.as_str())
+        && state.container_stats.is_some()
+    {
+        return;
     }
     state.container_stats = None;
     state.container_stats_for_id = None;
@@ -276,35 +274,34 @@ fn handle_app_event(
     match event {
         AppEvent::Terminal(ev) => handle_terminal(ev, state, worker_cmd_tx),
         AppEvent::Docker(ev) => {
-            match ev {
+            match *ev {
                 DockerEvent::DashboardLoaded(snapshot) => {
                     state.dashboard = Some(snapshot);
                 }
                 DockerEvent::ContainersLoaded(rows) => {
                     state.containers = rows;
                     state.clamp_selection();
-                    if state.screen == AppScreen::Detail && state.view == MainView::Containers {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(c) = state.containers.get(i) {
-                                let same = state.container_inspect_id.as_deref()
-                                    == Some(c.id.as_str());
-                                if !same {
-                                    state.container_inspect = None;
-                                    state.container_inspect_json = None;
-                                    state.container_inspect_json_scroll = 0;
-                                    state.container_logs = None;
-                                    state.container_logs_for_id = None;
-                                    state.container_logs_scroll = 0;
-                                    state.container_stats = None;
-                                    state.container_stats_for_id = None;
-                                    state.container_stats_scroll = 0;
-                                }
-                                state.container_inspect_id = Some(c.id.clone());
-                                let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerInspect {
-                                    container_id: c.id.clone(),
-                                });
-                            }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Containers
+                        && let Some(i) = state.table_state.selected()
+                        && let Some(c) = state.containers.get(i)
+                    {
+                        let same = state.container_inspect_id.as_deref() == Some(c.id.as_str());
+                        if !same {
+                            state.container_inspect = None;
+                            state.container_inspect_json = None;
+                            state.container_inspect_json_scroll = 0;
+                            state.container_logs = None;
+                            state.container_logs_for_id = None;
+                            state.container_logs_scroll = 0;
+                            state.container_stats = None;
+                            state.container_stats_for_id = None;
+                            state.container_stats_scroll = 0;
                         }
+                        state.container_inspect_id = Some(c.id.clone());
+                        let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerInspect {
+                            container_id: c.id.clone(),
+                        });
                     }
                 }
                 DockerEvent::ContainerInspectLoaded {
@@ -312,131 +309,130 @@ fn handle_app_event(
                     detail,
                     inspect_json,
                 } => {
-                    if state.screen == AppScreen::Detail && state.view == MainView::Containers {
-                        if state.container_inspect_id.as_deref() == Some(container_id.as_str()) {
-                            state.container_inspect = Some(detail);
-                            state.container_inspect_json = Some(inspect_json);
-                            state.container_inspect_json_scroll = 0;
-                        }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Containers
+                        && state.container_inspect_id.as_deref() == Some(container_id.as_str())
+                    {
+                        state.container_inspect = Some(detail);
+                        state.container_inspect_json = Some(inspect_json);
+                        state.container_inspect_json_scroll = 0;
                     }
                 }
                 DockerEvent::ContainerLogsLoaded { container_id, text } => {
-                    if state.screen == AppScreen::Detail && state.view == MainView::Containers {
-                        if state.container_inspect_id.as_deref() == Some(container_id.as_str()) {
-                            state.container_logs = Some(text);
-                            state.container_logs_for_id = Some(container_id);
-                            state.container_logs_scroll = usize::MAX;
-                        }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Containers
+                        && state.container_inspect_id.as_deref() == Some(container_id.as_str())
+                    {
+                        state.container_logs = Some(text);
+                        state.container_logs_for_id = Some(container_id);
+                        state.container_logs_scroll = usize::MAX;
                     }
                 }
-                DockerEvent::ContainerStatsLoaded { container_id, stats } => {
-                    if state.screen == AppScreen::Detail && state.view == MainView::Containers {
-                        if state.container_inspect_id.as_deref() == Some(container_id.as_str()) {
-                            state.container_stats = Some(stats);
-                            state.container_stats_for_id = Some(container_id);
-                            state.container_stats_scroll = 0;
-                        }
+                DockerEvent::ContainerStatsLoaded {
+                    container_id,
+                    stats,
+                } => {
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Containers
+                        && state.container_inspect_id.as_deref() == Some(container_id.as_str())
+                    {
+                        state.container_stats = Some(stats);
+                        state.container_stats_for_id = Some(container_id);
+                        state.container_stats_scroll = 0;
                     }
                 }
                 DockerEvent::ImagesLoaded(rows) => {
                     state.images = rows;
                     state.clamp_selection();
-                    if state.screen == AppScreen::Detail && state.view == MainView::Images {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(im) = state.images.get(i) {
-                                let same =
-                                    state.image_detail_ref.as_deref() == Some(im.docker_ref());
-                                if !same {
-                                    state.image_detail = None;
-                                }
-                                let image_ref = im.docker_ref().to_string();
-                                state.image_detail_ref = Some(image_ref.clone());
-                                let _ = worker_cmd_tx
-                                    .try_send(WorkerCommand::FetchImageInspect { image_ref });
-                            }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Images
+                        && let Some(i) = state.table_state.selected()
+                        && let Some(im) = state.images.get(i)
+                    {
+                        let same = state.image_detail_ref.as_deref() == Some(im.docker_ref());
+                        if !same {
+                            state.image_detail = None;
                         }
+                        let image_ref = im.docker_ref().to_string();
+                        state.image_detail_ref = Some(image_ref.clone());
+                        let _ =
+                            worker_cmd_tx.try_send(WorkerCommand::FetchImageInspect { image_ref });
                     }
                 }
                 DockerEvent::ImageInspectLoaded { image_ref, detail } => {
-                    if state.screen == AppScreen::Detail && state.view == MainView::Images {
-                        if state.image_detail_ref.as_deref() == Some(image_ref.as_str()) {
-                            state.image_detail = Some(detail);
-                        }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Images
+                        && state.image_detail_ref.as_deref() == Some(image_ref.as_str())
+                    {
+                        state.image_detail = Some(detail);
                     }
                 }
                 DockerEvent::NetworksLoaded(rows) => {
                     state.networks = rows;
                     state.clamp_selection();
-                    if state.screen == AppScreen::Detail && state.view == MainView::Networks {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(net) = state.networks.get(i) {
-                                if net.is_system {
-                                    state.network_containers = None;
-                                    state.network_containers_network_id = None;
-                                    state.network_containers_table_state = TableState::default();
-                                } else {
-                                    let same = state.network_containers_network_id.as_deref()
-                                        == Some(net.id.as_str());
-                                    if !same {
-                                        state.network_containers = None;
-                                        state.network_containers_network_id = None;
-                                        state.network_containers_table_state =
-                                            TableState::default();
-                                    }
-                                    let _ = worker_cmd_tx.try_send(
-                                        WorkerCommand::FetchNetworkContainers {
-                                            network_id: net.id.clone(),
-                                        },
-                                    );
-                                }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Networks
+                        && let Some(i) = state.table_state.selected()
+                        && let Some(net) = state.networks.get(i)
+                    {
+                        if net.is_system {
+                            state.network_containers = None;
+                            state.network_containers_network_id = None;
+                            state.network_containers_table_state = TableState::default();
+                        } else {
+                            let same = state.network_containers_network_id.as_deref()
+                                == Some(net.id.as_str());
+                            if !same {
+                                state.network_containers = None;
+                                state.network_containers_network_id = None;
+                                state.network_containers_table_state = TableState::default();
                             }
+                            let _ = worker_cmd_tx.try_send(WorkerCommand::FetchNetworkContainers {
+                                network_id: net.id.clone(),
+                            });
                         }
                     }
                 }
                 DockerEvent::NetworkContainersLoaded { network_id, rows } => {
-                    if state.screen == AppScreen::Detail && state.view == MainView::Networks {
-                        if let Some(i) = state.table_state.selected() {
-                            if state.networks.get(i).map(|n| n.id.as_str())
-                                == Some(network_id.as_str())
-                            {
-                                state.network_containers = Some(rows);
-                                state.network_containers_network_id = Some(network_id);
-                                state.network_containers_table_state = TableState::default();
-                            }
-                        }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Networks
+                        && let Some(i) = state.table_state.selected()
+                        && state.networks.get(i).map(|n| n.id.as_str()) == Some(network_id.as_str())
+                    {
+                        state.network_containers = Some(rows);
+                        state.network_containers_network_id = Some(network_id);
+                        state.network_containers_table_state = TableState::default();
                     }
                 }
                 DockerEvent::VolumesLoaded(rows) => {
                     state.volumes = rows;
                     state.clamp_selection();
-                    if state.screen == AppScreen::Detail && state.view == MainView::Volumes {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(name) = state.volumes.get(i).map(|v| v.name.clone()) {
-                                let same_volume = state.volume_mount_users_volume.as_deref()
-                                    == Some(name.as_str());
-                                if !same_volume {
-                                    state.volume_mount_users = None;
-                                    state.volume_mount_users_volume = None;
-                                    state.volume_mount_users_table_state = TableState::default();
-                                }
-                                let _ = worker_cmd_tx.try_send(WorkerCommand::FetchVolumeMounts {
-                                    volume_name: name,
-                                });
-                            }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Volumes
+                        && let Some(i) = state.table_state.selected()
+                        && let Some(name) = state.volumes.get(i).map(|v| v.name.clone())
+                    {
+                        let same_volume =
+                            state.volume_mount_users_volume.as_deref() == Some(name.as_str());
+                        if !same_volume {
+                            state.volume_mount_users = None;
+                            state.volume_mount_users_volume = None;
+                            state.volume_mount_users_table_state = TableState::default();
                         }
+                        let _ = worker_cmd_tx
+                            .try_send(WorkerCommand::FetchVolumeMounts { volume_name: name });
                     }
                 }
                 DockerEvent::VolumeMountsLoaded { volume_name, rows } => {
-                    if state.screen == AppScreen::Detail && state.view == MainView::Volumes {
-                        if let Some(i) = state.table_state.selected() {
-                            if state.volumes.get(i).map(|v| v.name.as_str())
-                                == Some(volume_name.as_str())
-                            {
-                                state.volume_mount_users = Some(rows);
-                                state.volume_mount_users_volume = Some(volume_name);
-                                state.volume_mount_users_table_state = TableState::default();
-                            }
-                        }
+                    if state.screen == AppScreen::Detail
+                        && state.view == MainView::Volumes
+                        && let Some(i) = state.table_state.selected()
+                        && state.volumes.get(i).map(|v| v.name.as_str())
+                            == Some(volume_name.as_str())
+                    {
+                        state.volume_mount_users = Some(rows);
+                        state.volume_mount_users_volume = Some(volume_name);
+                        state.volume_mount_users_table_state = TableState::default();
                     }
                 }
                 DockerEvent::VolumeRemoved { .. } => {
@@ -682,43 +678,34 @@ fn handle_terminal(
                         return LoopCtl::Continue;
                     }
                     if state.view == MainView::Volumes {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(name) = state.volumes.get(i).map(|v| v.name.clone()) {
-                                if state.open_detail() {
-                                    state.volume_mount_users = None;
-                                    state.volume_mount_users_volume = None;
-                                    state.volume_mount_users_table_state = TableState::default();
-                                    let _ =
-                                        worker_cmd_tx.try_send(WorkerCommand::FetchVolumeMounts {
-                                            volume_name: name,
-                                        });
-                                }
-                            }
+                        if let Some(i) = state.table_state.selected()
+                            && let Some(name) = state.volumes.get(i).map(|v| v.name.clone())
+                            && state.open_detail()
+                        {
+                            state.volume_mount_users = None;
+                            state.volume_mount_users_volume = None;
+                            state.volume_mount_users_table_state = TableState::default();
+                            let _ = worker_cmd_tx
+                                .try_send(WorkerCommand::FetchVolumeMounts { volume_name: name });
                         }
                     } else if state.view == MainView::Networks {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(net) = state.networks.get(i) {
-                                let network_id = net.id.clone();
-                                let is_system = net.is_system;
-                                if state.open_detail() {
-                                    if !is_system {
-                                        state.network_containers = None;
-                                        state.network_containers_network_id = None;
-                                        state.network_containers_table_state =
-                                            TableState::default();
-                                        let _ = worker_cmd_tx.try_send(
-                                            WorkerCommand::FetchNetworkContainers { network_id },
-                                        );
-                                    }
-                                }
+                        if let Some(i) = state.table_state.selected()
+                            && let Some(net) = state.networks.get(i)
+                        {
+                            let network_id = net.id.clone();
+                            let is_system = net.is_system;
+                            if state.open_detail() && !is_system {
+                                state.network_containers = None;
+                                state.network_containers_network_id = None;
+                                state.network_containers_table_state = TableState::default();
+                                let _ = worker_cmd_tx
+                                    .try_send(WorkerCommand::FetchNetworkContainers { network_id });
                             }
                         }
                     } else if state.view == MainView::Images {
                         if let Some(i) = state.table_state.selected() {
-                            let image_ref = state
-                                .images
-                                .get(i)
-                                .map(|im| im.docker_ref().to_string());
+                            let image_ref =
+                                state.images.get(i).map(|im| im.docker_ref().to_string());
                             if let Some(image_ref) = image_ref {
                                 state.image_detail_scroll = 0;
                                 state.image_detail = None;
@@ -740,16 +727,15 @@ fn handle_terminal(
                         state.container_stats = None;
                         state.container_stats_for_id = None;
                         state.container_stats_scroll = 0;
-                        if state.open_detail() {
-                            if let Some(i) = state.table_state.selected() {
-                                if let Some(c) = state.containers.get(i) {
-                                    state.container_inspect_id = Some(c.id.clone());
-                                    state.container_inspect = None;
-                                    let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerInspect {
-                                        container_id: c.id.clone(),
-                                    });
-                                }
-                            }
+                        if state.open_detail()
+                            && let Some(i) = state.table_state.selected()
+                            && let Some(c) = state.containers.get(i)
+                        {
+                            state.container_inspect_id = Some(c.id.clone());
+                            state.container_inspect = None;
+                            let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerInspect {
+                                container_id: c.id.clone(),
+                            });
                         }
                     } else if state.view != MainView::Dashboard {
                         let _ = state.open_detail();
@@ -772,17 +758,15 @@ fn handle_terminal(
                     if state.screen == AppScreen::Detail
                         && state.view == MainView::Containers
                         && state.container_detail_tab == ContainerDetailTab::Inspect
+                        && let Some(i) = state.table_state.selected()
+                        && let Some(c) = state.containers.get(i)
                     {
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(c) = state.containers.get(i) {
-                                state.container_inspect = None;
-                                state.container_inspect_json = None;
-                                state.container_inspect_json_scroll = 0;
-                                let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerInspect {
-                                    container_id: c.id.clone(),
-                                });
-                            }
-                        }
+                        state.container_inspect = None;
+                        state.container_inspect_json = None;
+                        state.container_inspect_json_scroll = 0;
+                        let _ = worker_cmd_tx.try_send(WorkerCommand::FetchContainerInspect {
+                            container_id: c.id.clone(),
+                        });
                     }
                     if state.screen == AppScreen::Detail
                         && state.view == MainView::Containers
@@ -796,17 +780,12 @@ fn handle_terminal(
                         if !state.volume_delete_enabled() {
                             return LoopCtl::Continue;
                         }
-                        if let Some(i) = state.table_state.selected() {
-                            if let Some(name) = state.volumes.get(i).map(|v| v.name.clone()) {
-                                match worker_cmd_tx
-                                    .try_send(WorkerCommand::RemoveVolume { name: name.clone() })
-                                {
-                                    Ok(()) => {
-                                        state.volume_remove_pending = Some(name);
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
+                        if let Some(i) = state.table_state.selected()
+                            && let Some(name) = state.volumes.get(i).map(|v| v.name.clone())
+                            && let Ok(()) = worker_cmd_tx
+                                .try_send(WorkerCommand::RemoveVolume { name: name.clone() })
+                        {
+                            state.volume_remove_pending = Some(name);
                         }
                     } else if state.screen == AppScreen::Detail && state.view == MainView::Images {
                         if !state.image_delete_enabled() {
@@ -848,7 +827,10 @@ mod tests {
         let mut state = AppState::new();
         state.view = MainView::Containers;
         state.screen = AppScreen::List;
-        state.containers = vec![container("aaaaaaaaaaaa", "first"), container("bbbbbbbbbbbb", "second")];
+        state.containers = vec![
+            container("aaaaaaaaaaaa", "first"),
+            container("bbbbbbbbbbbb", "second"),
+        ];
         state.table_state.select(Some(1));
         state
     }
@@ -872,10 +854,17 @@ mod tests {
 
         press(&mut state, &tx, KeyCode::Char('k'));
 
-        assert_eq!(state.table_state.selected(), Some(0), "k must move the selection up");
+        assert_eq!(
+            state.table_state.selected(),
+            Some(0),
+            "k must move the selection up"
+        );
         assert!(state.container_action_confirm.is_none());
         assert!(state.container_action_pending.is_none());
-        assert!(rx.try_recv().is_err(), "k must not send anything to the worker");
+        assert!(
+            rx.try_recv().is_err(),
+            "k must not send anything to the worker"
+        );
     }
 
     #[test]
@@ -885,11 +874,24 @@ mod tests {
 
         press(&mut state, &tx, KeyCode::Char('K'));
 
-        let pending = state.container_action_confirm.as_ref().expect("confirmation armed");
+        let pending = state
+            .container_action_confirm
+            .as_ref()
+            .expect("confirmation armed");
         assert_eq!(pending.action, ContainerLifecycleAction::Kill);
-        assert!(pending.label.contains("second"), "dialog names the selected row");
-        assert_eq!(state.table_state.selected(), Some(1), "K must not move the selection");
-        assert!(rx.try_recv().is_err(), "nothing is sent before confirmation");
+        assert!(
+            pending.label.contains("second"),
+            "dialog names the selected row"
+        );
+        assert_eq!(
+            state.table_state.selected(),
+            Some(1),
+            "K must not move the selection"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "nothing is sent before confirmation"
+        );
     }
 
     #[test]
@@ -916,7 +918,10 @@ mod tests {
         press(&mut state, &tx, KeyCode::Char('y'));
 
         match rx.try_recv().expect("command sent after confirming") {
-            WorkerCommand::ContainerLifecycle { container_id, action } => {
+            WorkerCommand::ContainerLifecycle {
+                container_id,
+                action,
+            } => {
                 assert_eq!(container_id, expected_id, "acts on the full engine ID");
                 assert_eq!(action, ContainerLifecycleAction::Kill);
             }
@@ -935,8 +940,14 @@ mod tests {
             press(&mut state, &tx, KeyCode::Char('K'));
             let ctl = press(&mut state, &tx, key);
 
-            assert!(matches!(ctl, LoopCtl::Continue), "{key:?} must not quit the app");
-            assert!(state.container_action_confirm.is_none(), "{key:?} closes the dialog");
+            assert!(
+                matches!(ctl, LoopCtl::Continue),
+                "{key:?} must not quit the app"
+            );
+            assert!(
+                state.container_action_confirm.is_none(),
+                "{key:?} closes the dialog"
+            );
             assert!(rx.try_recv().is_err(), "{key:?} sends nothing");
         }
     }
@@ -950,7 +961,10 @@ mod tests {
         press(&mut state, &tx, KeyCode::Char('j'));
         press(&mut state, &tx, KeyCode::Down);
 
-        assert!(state.container_action_confirm.is_some(), "dialog still owns the keyboard");
+        assert!(
+            state.container_action_confirm.is_some(),
+            "dialog still owns the keyboard"
+        );
         assert_eq!(state.table_state.selected(), Some(1), "selection is frozen");
         assert!(rx.try_recv().is_err());
     }
@@ -980,7 +994,7 @@ mod tests {
         assert!(state.container_action_pending.is_some());
 
         handle_app_event(
-            AppEvent::Docker(DockerEvent::OperationFailed {
+            AppEvent::docker(DockerEvent::OperationFailed {
                 context: "dashboard".into(),
                 message: "boom".into(),
             }),
@@ -994,11 +1008,14 @@ mod tests {
         );
 
         handle_app_event(
-            AppEvent::Docker(DockerEvent::ContainerLifecycleFinished),
+            AppEvent::docker(DockerEvent::ContainerLifecycleFinished),
             &mut state,
             &tx,
         );
-        assert!(state.container_action_pending.is_none(), "the worker releases the guard");
+        assert!(
+            state.container_action_pending.is_none(),
+            "the worker releases the guard"
+        );
     }
 
     #[test]
