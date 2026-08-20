@@ -5,12 +5,12 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
-bollard = { version = "0.18", features = ["chrono"] }
+bollard = { version = "0.21", features = ["chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 crossterm = "0.29"
 futures-util = "0.3"
 ratatui = "0.30"
 serde_json = "1"
-thiserror = "1"
+thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 unicode-width = "0.2"

@@ -6,27 +6,25 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Local, TimeZone, Utc};
 
 use bollard::Docker;
-use bollard::container::{
-    BlkioStats, InspectContainerOptions, KillContainerOptions, ListContainersOptions, LogOutput,
-    LogsOptions, RemoveContainerOptions, StartContainerOptions, Stats, StatsOptions,
-    StopContainerOptions,
+use bollard::container::LogOutput;
+use bollard::models::{
+    ContainerBlkioStats, ContainerStatsResponse, ContainerSummary, ImageConfig,
+    ImageHistoryResponseItem, ImageInspect, Ipam, MountPoint, Network, NetworkSettings, PortMap,
+    Volume,
+};
+use bollard::query_parameters::{
+    InspectContainerOptions, InspectNetworkOptions, KillContainerOptions, ListContainersOptions,
+    ListImagesOptions, ListNetworksOptions, ListServicesOptions, ListVolumesOptions, LogsOptions,
+    RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions, StartContainerOptions,
+    StatsOptions, StopContainerOptions,
 };
 use futures_util::StreamExt;
-use bollard::image::{ListImagesOptions, RemoveImageOptions};
-use bollard::models::{
-    HistoryResponseItem, ImageConfig, ImageInspect, Ipam, MountPoint, MountPointTypeEnum, Network,
-    NetworkSettings, PortMap, SystemDataUsageResponse, Volume,
-};
-use bollard::network::{InspectNetworkOptions, ListNetworksOptions};
-use bollard::service::ListServicesOptions;
-use bollard::volume::{ListVolumesOptions, RemoveVolumeOptions};
 
 use super::error::DockerError;
 use super::types::{
-    ContainerDetailMountRow, ContainerDetailNetworkRow, ContainerInspectSnapshot,
-    ContainerStatsSnapshot, ContainerRow,
-    DashboardSnapshot, ImageDetailSnapshot, ImageLayerRow, ImageRow, NetworkAttachedContainerRow,
-    NetworkRow, VolumeContainerMountRow, VolumeRow,
+    ContainerDetailMountRow, ContainerDetailNetworkRow, ContainerInspectSnapshot, ContainerRow,
+    ContainerStatsSnapshot, DashboardSnapshot, ImageDetailSnapshot, ImageLayerRow, ImageRow,
+    NetworkAttachedContainerRow, NetworkRow, VolumeContainerMountRow, VolumeRow,
 };
 
 /// Swarm stack namespace or Docker Compose project name (same keys as the Volumes tab).
@@ -164,12 +162,21 @@ fn opt_addr_display(addr: Option<&str>) -> String {
     s.split('/').next().unwrap_or(s).to_string()
 }
 
-/// Portainer-style “Build” line: Docker engine version used to build the image (if present) plus OS/arch.
 fn shell_vec_display(opt: &Option<Vec<String>>) -> String {
     opt.as_ref()
         .filter(|v| !v.is_empty())
         .map(|v| v.join(" "))
         .unwrap_or_else(|| "—".into())
+}
+
+/// Sorted, comma-separated display for Docker's set-like string lists (`ExposedPorts`, `Volumes`).
+fn sorted_csv_display(opt: &Option<Vec<String>>) -> String {
+    let Some(v) = opt.as_ref().filter(|v| !v.is_empty()) else {
+        return "—".into();
+    };
+    let mut keys: Vec<&str> = v.iter().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys.join(", ")
 }
 
 /// Dockerfile-oriented fields from `ImageConfig` (inspect `Config`).
@@ -215,26 +222,8 @@ fn dockerfile_fields_from_config(
         .filter(|s| !s.is_empty())
         .unwrap_or("—")
         .to_string();
-    let expose = cfg
-        .exposed_ports
-        .as_ref()
-        .map(|m| {
-            let mut keys: Vec<String> = m.keys().cloned().collect();
-            keys.sort();
-            keys.join(", ")
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "—".into());
-    let volume = cfg
-        .volumes
-        .as_ref()
-        .map(|m| {
-            let mut keys: Vec<String> = m.keys().cloned().collect();
-            keys.sort();
-            keys.join(", ")
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "—".into());
+    let expose = sorted_csv_display(&cfg.exposed_ports);
+    let volume = sorted_csv_display(&cfg.volumes);
     let shell = shell_vec_display(&cfg.shell);
     let on_build = cfg
         .on_build
@@ -257,7 +246,7 @@ fn dockerfile_fields_from_config(
 }
 
 /// Image history is newest-first; reverse so base layer is order 1, ascending.
-fn image_layers_from_history(history: Vec<HistoryResponseItem>) -> Vec<ImageLayerRow> {
+fn image_layers_from_history(history: Vec<ImageHistoryResponseItem>) -> Vec<ImageLayerRow> {
     history
         .into_iter()
         .rev()
@@ -270,6 +259,8 @@ fn image_layers_from_history(history: Vec<HistoryResponseItem>) -> Vec<ImageLaye
         .collect()
 }
 
+/// Portainer-style “Build” line. Docker dropped `DockerVersion` from image inspect, so this is
+/// the image platform only.
 fn image_build_display(ins: &ImageInspect) -> String {
     let os = ins.os.as_deref().unwrap_or("—");
     let arch = ins.architecture.as_deref().unwrap_or("—");
@@ -277,10 +268,7 @@ fn image_build_display(ins: &ImageInspect) -> String {
         Some(v) => format!("{arch} ({v})"),
         None => arch.to_string(),
     };
-    match ins.docker_version.as_deref().filter(|s| !s.is_empty()) {
-        Some(dv) => format!("Docker {dv} on {os}, {arch_part}"),
-        None => format!("Docker on {os}, {arch_part}"),
-    }
+    format!("{os}, {arch_part}")
 }
 
 fn format_volume_labels_csv(labels: &std::collections::HashMap<String, String>) -> String {
@@ -296,17 +284,28 @@ fn format_volume_labels_csv(labels: &std::collections::HashMap<String, String>) 
         .join(", ")
 }
 
-/// `RefCount` is usually **not** present on `GET /volumes`; Docker populates it on `GET /system/df`.
-fn volume_ref_counts_from_df(df: &SystemDataUsageResponse) -> HashMap<String, i64> {
-    df.volumes
-        .as_ref()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            let rc = v.usage_data.as_ref().map(|u| u.ref_count)?;
-            Some((v.name.clone(), rc))
-        })
-        .collect()
+/// `RefCount` is usually **not** present on `GET /volumes`, and the `GET /system/df` model no
+/// longer exposes a per-volume list. Derive it from the mounts reported by `GET /containers/json`
+/// (`all=true`), which is both cheaper than `/system/df` and matches what the volume detail panel
+/// shows. Every listed volume gets an entry so `0` means "no container mounts it" rather than
+/// "unknown".
+fn volume_ref_counts_from_containers(
+    volumes: &[Volume],
+    containers: &[ContainerSummary],
+) -> HashMap<String, i64> {
+    let mut counts: HashMap<String, i64> = volumes.iter().map(|v| (v.name.clone(), 0)).collect();
+    for m in containers
+        .iter()
+        .flat_map(|c| c.mounts.as_deref().unwrap_or_default())
+    {
+        if !mount_point_type_is_volume(m.typ.as_deref()) {
+            continue;
+        }
+        if let Some(name) = m.name.as_deref().filter(|s| !s.is_empty()) {
+            *counts.entry(name.to_string()).or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
 fn volume_rows_from_list(vols: Vec<Volume>, ref_by_name: &HashMap<String, i64>) -> Vec<VolumeRow> {
@@ -349,11 +348,13 @@ fn volume_rows_from_list(vols: Vec<Volume>, ref_by_name: &HashMap<String, i64>) 
     rows
 }
 
+/// Docker `MountPoint.Type` for named volumes (`volume`) and Swarm cluster volumes (`cluster`).
+fn mount_point_type_is_volume(typ: Option<&str>) -> bool {
+    matches!(typ, Some("volume") | Some("cluster"))
+}
+
 fn mount_point_is_named_volume(m: &MountPoint, volume_name: &str) -> bool {
-    matches!(
-        m.typ,
-        Some(MountPointTypeEnum::VOLUME) | Some(MountPointTypeEnum::CLUSTER)
-    ) && m.name.as_deref() == Some(volume_name)
+    mount_point_type_is_volume(m.typ.as_deref()) && m.name.as_deref() == Some(volume_name)
 }
 
 /// Docker [`MountPoint`] uses `RW`: `true` = writable, `false` = read-only.
@@ -392,7 +393,7 @@ impl DockerClient {
     }
 
     pub async fn list_containers(&self, all: bool) -> Result<Vec<ContainerRow>, DockerError> {
-        let options = Some(ListContainersOptions::<String> {
+        let options = Some(ListContainersOptions {
             all,
             ..Default::default()
         });
@@ -414,7 +415,11 @@ impl DockerClient {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "<none>".into());
             let image = c.image.unwrap_or_else(|| "<none>".into());
-            let state = c.state.unwrap_or_else(|| "unknown".into());
+            let state = c
+                .state
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".into());
             let status = c.status.unwrap_or_default();
             let running = state.eq_ignore_ascii_case("running");
             let stack = network_stack_from_labels(&c.labels);
@@ -444,7 +449,7 @@ impl DockerClient {
 
     pub async fn start_container(&self, container_id: &str) -> Result<(), DockerError> {
         self.inner
-            .start_container(container_id, None::<StartContainerOptions<String>>)
+            .start_container(container_id, None::<StartContainerOptions>)
             .await?;
         Ok(())
     }
@@ -471,7 +476,7 @@ impl DockerClient {
             .kill_container(
                 container_id,
                 Some(KillContainerOptions {
-                    signal: "SIGKILL",
+                    signal: "SIGKILL".into(),
                 }),
             )
             .await?;
@@ -501,16 +506,13 @@ impl DockerClient {
             .inner
             .inspect_container(container_id, None::<InspectContainerOptions>)
             .await?;
-        let inspect_json = serde_json::to_string_pretty(&ins)
-            .map_err(|e| DockerError::Json(e.to_string()))?;
+        let inspect_json =
+            serde_json::to_string_pretty(&ins).map_err(|e| DockerError::Json(e.to_string()))?;
         let started_at = format_container_started_at_display(
             ins.state.as_ref().and_then(|s| s.started_at.as_ref()),
         );
-        let published_ports = published_ports_display(
-            ins.network_settings
-                .as_ref()
-                .and_then(|n| n.ports.as_ref()),
-        );
+        let published_ports =
+            published_ports_display(ins.network_settings.as_ref().and_then(|n| n.ports.as_ref()));
         let mounts = container_mount_rows_from_inspect(&ins.mounts.unwrap_or_default());
         let networks = container_network_rows_from_inspect(ins.network_settings.as_ref());
         Ok((
@@ -526,7 +528,7 @@ impl DockerClient {
 
     /// Recent container logs (stdout and stderr), newest tail only (see [`LogsOptions::tail`]).
     pub async fn container_logs(&self, container_id: &str) -> Result<String, DockerError> {
-        let options = Some(LogsOptions::<String> {
+        let options = Some(LogsOptions {
             stdout: true,
             stderr: true,
             follow: false,
@@ -558,11 +560,10 @@ impl DockerClient {
             one_shot: true,
         });
         let mut stream = self.inner.stats(container_id, options);
-        while let Some(item) = stream.next().await {
-            let stats = item?;
-            return Ok(format_container_stats(&stats));
+        match stream.next().await {
+            Some(item) => Ok(format_container_stats(&item?)),
+            None => Err(DockerError::Stats("no stats returned".into())),
         }
-        Err(DockerError::Stats("no stats returned".into()))
     }
 
     /// Inspect metadata for the Image details panel (ID, size, created, build string, labels).
@@ -625,7 +626,7 @@ impl DockerClient {
     }
 
     pub async fn list_images(&self) -> Result<Vec<ImageRow>, DockerError> {
-        let options = Some(ListImagesOptions::<String> {
+        let options = Some(ListImagesOptions {
             all: true,
             ..Default::default()
         });
@@ -658,7 +659,7 @@ impl DockerClient {
     pub async fn list_networks(&self) -> Result<Vec<NetworkRow>, DockerError> {
         let list = self
             .inner
-            .list_networks(None::<ListNetworksOptions<String>>)
+            .list_networks(None::<ListNetworksOptions>)
             .await?;
         Ok(network_rows_from_list(list))
     }
@@ -670,7 +671,7 @@ impl DockerClient {
     ) -> Result<Vec<NetworkAttachedContainerRow>, DockerError> {
         let net = self
             .inner
-            .inspect_network(network_id, None::<InspectNetworkOptions<String>>)
+            .inspect_network(network_id, None::<InspectNetworkOptions>)
             .await?;
 
         let mut rows: Vec<NetworkAttachedContainerRow> = net
@@ -704,15 +705,15 @@ impl DockerClient {
     }
 
     pub async fn list_volumes(&self) -> Result<Vec<VolumeRow>, DockerError> {
-        let resp = self
-            .inner
-            .list_volumes(None::<ListVolumesOptions<String>>)
-            .await?;
+        let (resp, containers) = tokio::try_join!(
+            self.inner.list_volumes(None::<ListVolumesOptions>),
+            self.inner.list_containers(Some(ListContainersOptions {
+                all: true,
+                ..Default::default()
+            })),
+        )?;
         let vols = resp.volumes.unwrap_or_default();
-        let ref_by_name = match self.inner.df().await {
-            Ok(df) => volume_ref_counts_from_df(&df),
-            Err(_) => HashMap::new(),
-        };
+        let ref_by_name = volume_ref_counts_from_containers(&vols, &containers);
         Ok(volume_rows_from_list(vols, &ref_by_name))
     }
 
@@ -732,6 +733,7 @@ impl DockerClient {
                 Some(RemoveImageOptions {
                     force: false,
                     noprune: false,
+                    ..Default::default()
                 }),
                 None,
             )
@@ -746,7 +748,7 @@ impl DockerClient {
     ) -> Result<Vec<VolumeContainerMountRow>, DockerError> {
         let list = self
             .inner
-            .list_containers(Some(ListContainersOptions::<String> {
+            .list_containers(Some(ListContainersOptions {
                 all: true,
                 ..Default::default()
             }))
@@ -806,9 +808,8 @@ impl DockerClient {
     pub async fn load_dashboard(&self) -> Result<DashboardSnapshot, DockerError> {
         let (info, version) = tokio::try_join!(self.inner.info(), self.inner.version())?;
         let (vol_resp, net_list) = tokio::try_join!(
-            self.inner.list_volumes(None::<ListVolumesOptions<String>>),
-            self.inner
-                .list_networks(None::<ListNetworksOptions<String>>)
+            self.inner.list_volumes(None::<ListVolumesOptions>),
+            self.inner.list_networks(None::<ListNetworksOptions>)
         )?;
 
         let volumes_raw = vol_resp.volumes.unwrap_or_default();
@@ -822,11 +823,7 @@ impl DockerClient {
             }
         }
 
-        if let Ok(services) = self
-            .inner
-            .list_services(None::<ListServicesOptions<String>>)
-            .await
-        {
+        if let Ok(services) = self.inner.list_services(None::<ListServicesOptions>).await {
             for s in services {
                 if let Some(spec) = s.spec {
                     if let Some(lbl) = spec.labels {
@@ -836,26 +833,22 @@ impl DockerClient {
             }
         }
 
-        if let Ok(containers) = self
+        let containers = self
             .inner
-            .list_containers(Some(ListContainersOptions::<String> {
+            .list_containers(Some(ListContainersOptions {
                 all: true,
                 ..Default::default()
             }))
             .await
-        {
-            for c in containers {
-                if let Some(ref labels) = c.labels {
-                    insert_stack_name_from_labels(labels, &mut stack_names);
-                }
+            .unwrap_or_default();
+        for c in &containers {
+            if let Some(ref labels) = c.labels {
+                insert_stack_name_from_labels(labels, &mut stack_names);
             }
         }
 
         let stacks = stack_names.len().to_string();
-        let ref_by_name = match self.inner.df().await {
-            Ok(df) => volume_ref_counts_from_df(&df),
-            Err(_) => HashMap::new(),
-        };
+        let ref_by_name = volume_ref_counts_from_containers(&volumes_raw, &containers);
         let vols = volume_rows_from_list(volumes_raw, &ref_by_name);
         let nets = network_rows_from_list(net_list);
 
@@ -974,70 +967,72 @@ fn format_u64_bytes(n: u64) -> String {
     format_mem_bytes(n.min(i64::MAX as u64) as i64)
 }
 
-fn stats_aggregate_net_rx_tx(stats: &Stats) -> (u64, u64) {
-    if let Some(ref map) = stats.networks {
-        let mut rx = 0u64;
-        let mut tx = 0u64;
-        for n in map.values() {
-            rx = rx.saturating_add(n.rx_bytes);
-            tx = tx.saturating_add(n.tx_bytes);
-        }
-        (rx, tx)
-    } else if let Some(ref n) = stats.network {
-        (n.rx_bytes, n.tx_bytes)
-    } else {
-        (0, 0)
+fn stats_aggregate_net_rx_tx(stats: &ContainerStatsResponse) -> (u64, u64) {
+    let mut rx = 0u64;
+    let mut tx = 0u64;
+    for n in stats.networks.iter().flat_map(|m| m.values()) {
+        rx = rx.saturating_add(n.rx_bytes.unwrap_or(0));
+        tx = tx.saturating_add(n.tx_bytes.unwrap_or(0));
     }
+    (rx, tx)
 }
 
-fn stats_blkio_read_write(blk: &BlkioStats) -> (u64, u64) {
+fn stats_blkio_read_write(blk: Option<&ContainerBlkioStats>) -> (u64, u64) {
     let mut read_b = 0u64;
     let mut write_b = 0u64;
-    if let Some(ref entries) = blk.io_service_bytes_recursive {
-        for e in entries {
-            if e.op.eq_ignore_ascii_case("read") {
-                read_b = read_b.saturating_add(e.value);
-            } else if e.op.eq_ignore_ascii_case("write") {
-                write_b = write_b.saturating_add(e.value);
+    for e in blk
+        .and_then(|b| b.io_service_bytes_recursive.as_deref())
+        .unwrap_or_default()
+    {
+        let value = e.value.unwrap_or(0);
+        match e.op.as_deref() {
+            Some(op) if op.eq_ignore_ascii_case("read") => {
+                read_b = read_b.saturating_add(value);
             }
+            Some(op) if op.eq_ignore_ascii_case("write") => {
+                write_b = write_b.saturating_add(value);
+            }
+            _ => {}
         }
     }
     (read_b, write_b)
 }
 
-fn stats_cpu_percent(s: &Stats) -> f64 {
-    let cpu_delta = s
-        .cpu_stats
-        .cpu_usage
-        .total_usage
-        .saturating_sub(s.precpu_stats.cpu_usage.total_usage);
-    let system_delta = match (
-        s.cpu_stats.system_cpu_usage,
-        s.precpu_stats.system_cpu_usage,
-    ) {
+fn stats_cpu_percent(s: &ContainerStatsResponse) -> f64 {
+    let total_usage = |c: &Option<bollard::models::ContainerCpuStats>| {
+        c.as_ref()
+            .and_then(|c| c.cpu_usage.as_ref())
+            .and_then(|u| u.total_usage)
+            .unwrap_or(0)
+    };
+    let cpu_delta = total_usage(&s.cpu_stats).saturating_sub(total_usage(&s.precpu_stats));
+    let system_cpu = |c: &Option<bollard::models::ContainerCpuStats>| {
+        c.as_ref().and_then(|c| c.system_cpu_usage)
+    };
+    let system_delta = match (system_cpu(&s.cpu_stats), system_cpu(&s.precpu_stats)) {
         (Some(a), Some(b)) => a.saturating_sub(b),
         _ => return 0.0,
     };
     if system_delta == 0 {
         return 0.0;
     }
-    let ncpu = s
-        .cpu_stats
-        .cpu_usage
-        .percpu_usage
-        .as_ref()
+    let cpu_stats = s.cpu_stats.as_ref();
+    let ncpu = cpu_stats
+        .and_then(|c| c.cpu_usage.as_ref())
+        .and_then(|u| u.percpu_usage.as_ref())
         .filter(|v| !v.is_empty())
         .map(|v| v.len() as u64)
-        .or(s.cpu_stats.online_cpus)
+        .or_else(|| cpu_stats.and_then(|c| c.online_cpus).map(u64::from))
         .unwrap_or(1)
         .max(1);
     (cpu_delta as f64 / system_delta as f64) * ncpu as f64 * 100.0
 }
 
-fn format_container_stats(stats: &Stats) -> ContainerStatsSnapshot {
+fn format_container_stats(stats: &ContainerStatsResponse) -> ContainerStatsSnapshot {
     let cpu = stats_cpu_percent(stats);
-    let usage = stats.memory_stats.usage.unwrap_or(0);
-    let limit = stats.memory_stats.limit.unwrap_or(0);
+    let mem = stats.memory_stats.as_ref();
+    let usage = mem.and_then(|m| m.usage).unwrap_or(0);
+    let limit = mem.and_then(|m| m.limit).unwrap_or(0);
     let mem_line = if limit > 0 {
         let pct = (usage as f64 / limit as f64) * 100.0;
         format!(
@@ -1051,27 +1046,22 @@ fn format_container_stats(stats: &Stats) -> ContainerStatsSnapshot {
     };
 
     let (rx, tx) = stats_aggregate_net_rx_tx(stats);
-    let net_line = format!(
-        "{} in / {} out",
-        format_u64_bytes(rx),
-        format_u64_bytes(tx)
-    );
+    let net_line = format!("{} in / {} out", format_u64_bytes(rx), format_u64_bytes(tx));
 
-    let (br, bw) = stats_blkio_read_write(&stats.blkio_stats);
+    let (br, bw) = stats_blkio_read_write(stats.blkio_stats.as_ref());
     let blk_line = format!(
         "{} read / {} write",
         format_u64_bytes(br),
         format_u64_bytes(bw)
     );
 
-    let pids_cur = stats
-        .pids_stats
-        .current
+    let pids = stats.pids_stats.as_ref();
+    let pids_cur = pids
+        .and_then(|p| p.current)
         .map(|n| n.to_string())
         .unwrap_or_else(|| "—".into());
-    let pids_lim = stats
-        .pids_stats
-        .limit
+    let pids_lim = pids
+        .and_then(|p| p.limit)
         .filter(|&n| n > 0)
         .map(|n| n.to_string())
         .unwrap_or_else(|| "—".into());
@@ -1158,10 +1148,10 @@ fn published_ports_display(ports: Option<&PortMap>) -> String {
     }
 }
 
-fn mount_type_display(t: Option<&MountPointTypeEnum>) -> String {
-    match t {
-        None | Some(MountPointTypeEnum::EMPTY) => "—".into(),
-        Some(x) => format!("{x}"),
+fn mount_type_display(t: Option<&str>) -> String {
+    match t.filter(|s| !s.is_empty()) {
+        None => "—".into(),
+        Some(x) => x.to_string(),
     }
 }
 
@@ -1169,7 +1159,7 @@ fn container_mount_rows_from_inspect(mounts: &[MountPoint]) -> Vec<ContainerDeta
     let mut rows: Vec<ContainerDetailMountRow> = mounts
         .iter()
         .map(|m| {
-            let mount_type = mount_type_display(m.typ.as_ref());
+            let mount_type = mount_type_display(m.typ.as_deref());
             let source = m
                 .name
                 .clone()
@@ -1181,10 +1171,9 @@ fn container_mount_rows_from_inspect(mounts: &[MountPoint]) -> Vec<ContainerDeta
                 .clone()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "—".into());
-            let rw = m
-                .rw
-                .map(|w| if w { "Yes".into() } else { "No".into() })
-                .unwrap_or_else(|| "—".into());
+            let rw =
+                m.rw.map(|w| if w { "Yes".into() } else { "No".into() })
+                    .unwrap_or_else(|| "—".into());
             ContainerDetailMountRow {
                 mount_type,
                 source,
@@ -1202,7 +1191,9 @@ fn container_mount_rows_from_inspect(mounts: &[MountPoint]) -> Vec<ContainerDeta
     rows
 }
 
-fn container_network_rows_from_inspect(ns: Option<&NetworkSettings>) -> Vec<ContainerDetailNetworkRow> {
+fn container_network_rows_from_inspect(
+    ns: Option<&NetworkSettings>,
+) -> Vec<ContainerDetailNetworkRow> {
     let Some(ns) = ns else {
         return vec![];
     };
