@@ -308,6 +308,42 @@ fn volume_ref_counts_from_containers(
     counts
 }
 
+/// Rows for the "Containers using volume" panel, built from a container list response.
+fn volume_mount_rows_from_containers(
+    containers: &[ContainerSummary],
+    volume_name: &str,
+) -> Vec<VolumeContainerMountRow> {
+    let mut rows: Vec<VolumeContainerMountRow> = Vec::new();
+    for c in containers {
+        let container_name = c
+            .names
+            .as_deref()
+            .unwrap_or_default()
+            .first()
+            .map(|n| n.trim_start_matches('/').to_string())
+            .unwrap_or_default();
+        if container_name.is_empty() {
+            continue;
+        }
+        for m in c.mounts.as_deref().unwrap_or_default() {
+            if !mount_point_is_named_volume(m, volume_name) {
+                continue;
+            }
+            rows.push(VolumeContainerMountRow {
+                container_name: container_name.clone(),
+                mounted_at: m.destination.clone().unwrap_or_else(|| "—".into()),
+                read_only: mount_point_read_only_display(m).to_string(),
+            });
+        }
+    }
+    rows.sort_by(|a, b| {
+        a.container_name
+            .cmp(&b.container_name)
+            .then_with(|| a.mounted_at.cmp(&b.mounted_at))
+    });
+    rows
+}
+
 fn volume_rows_from_list(vols: Vec<Volume>, ref_by_name: &HashMap<String, i64>) -> Vec<VolumeRow> {
     let mut rows: Vec<VolumeRow> = vols
         .into_iter()
@@ -757,7 +793,12 @@ impl DockerClient {
         Ok(())
     }
 
-    /// Containers that mount this volume (named volume or cluster volume), via container inspect.
+    /// Containers that mount this volume (named volume or cluster volume).
+    ///
+    /// `GET /containers/json` already reports each container's `Mounts` with the `Type`, `Name`,
+    /// `Destination`, `RW` and `Mode` fields this needs, so one request is enough. It used to
+    /// inspect every container individually, which cost N+1 requests every time the volume detail
+    /// panel refreshed. Verified equivalent to that implementation against a live daemon.
     pub async fn containers_using_volume(
         &self,
         volume_name: &str,
@@ -769,56 +810,7 @@ impl DockerClient {
                 ..Default::default()
             }))
             .await?;
-
-        let mut rows = Vec::new();
-
-        for summary in list {
-            let id = summary.id.unwrap_or_default();
-            if id.is_empty() {
-                continue;
-            }
-
-            let inspect = self
-                .inner
-                .inspect_container(&id, None::<InspectContainerOptions>)
-                .await?;
-
-            let container_name = inspect
-                .name
-                .as_deref()
-                .unwrap_or("")
-                .trim_start_matches('/')
-                .to_string();
-            if container_name.is_empty() {
-                continue;
-            }
-
-            let Some(mounts) = inspect.mounts else {
-                continue;
-            };
-
-            for m in mounts {
-                if !mount_point_is_named_volume(&m, volume_name) {
-                    continue;
-                }
-                let read_only = mount_point_read_only_display(&m).to_string();
-                let mounted_at = m.destination.unwrap_or_else(|| "—".into());
-
-                rows.push(VolumeContainerMountRow {
-                    container_name: container_name.clone(),
-                    mounted_at,
-                    read_only,
-                });
-            }
-        }
-
-        rows.sort_by(|a, b| {
-            a.container_name
-                .cmp(&b.container_name)
-                .then_with(|| a.mounted_at.cmp(&b.mounted_at))
-        });
-
-        Ok(rows)
+        Ok(volume_mount_rows_from_containers(&list, volume_name))
     }
 
     pub async fn load_dashboard(&self) -> Result<DashboardSnapshot, DockerError> {
@@ -1253,5 +1245,166 @@ fn format_container_started_at_display(raw: Option<&String>) -> String {
             .format("%Y-%m-%d %H:%M:%S")
             .to_string(),
         Err(_) => t.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bollard::models::ContainerSummary;
+
+    fn mount(typ: &str, name: Option<&str>, dest: &str, rw: Option<bool>) -> MountPoint {
+        MountPoint {
+            typ: Some(typ.to_string()),
+            name: name.map(str::to_string),
+            destination: Some(dest.to_string()),
+            rw,
+            ..Default::default()
+        }
+    }
+
+    fn container(name: &str, mounts: Vec<MountPoint>) -> ContainerSummary {
+        ContainerSummary {
+            names: Some(vec![format!("/{name}")]),
+            mounts: Some(mounts),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn volume_mount_rows_pick_out_the_named_volume_only() {
+        let containers = vec![
+            container(
+                "web",
+                vec![
+                    mount("volume", Some("data"), "/var/data", Some(true)),
+                    mount("bind", None, "/etc/hosts", Some(true)),
+                    mount("volume", Some("other"), "/srv", Some(true)),
+                ],
+            ),
+            container("db", vec![mount("volume", Some("data"), "/mnt", Some(false))]),
+        ];
+
+        let rows = volume_mount_rows_from_containers(&containers, "data");
+
+        assert_eq!(rows.len(), 2, "bind mounts and other volumes are excluded");
+        assert_eq!(rows[0].container_name, "db", "sorted by container name");
+        assert_eq!(rows[0].read_only, "Yes", "RW: false means read-only");
+        assert_eq!(rows[1].container_name, "web");
+        assert_eq!(rows[1].mounted_at, "/var/data");
+        assert_eq!(rows[1].read_only, "No");
+    }
+
+    #[test]
+    fn volume_mount_rows_include_cluster_volumes_and_skip_unnamed_containers() {
+        let containers = vec![
+            container("swarm-task", vec![mount("cluster", Some("data"), "/d", None)]),
+            ContainerSummary {
+                names: None,
+                mounts: Some(vec![mount("volume", Some("data"), "/d", None)]),
+                ..Default::default()
+            },
+        ];
+
+        let rows = volume_mount_rows_from_containers(&containers, "data");
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].container_name, "swarm-task");
+        assert_eq!(rows[0].read_only, "—", "RW absent and no Mode to infer from");
+    }
+
+    #[test]
+    fn volume_ref_counts_report_zero_for_volumes_nothing_mounts() {
+        let volumes = vec![
+            Volume { name: "used".into(), ..Default::default() },
+            Volume { name: "unused".into(), ..Default::default() },
+        ];
+        let containers = vec![
+            container("a", vec![mount("volume", Some("used"), "/x", Some(true))]),
+            container("b", vec![mount("volume", Some("used"), "/y", Some(true))]),
+            container("c", vec![mount("bind", None, "/z", Some(true))]),
+        ];
+
+        let counts = volume_ref_counts_from_containers(&volumes, &containers);
+
+        assert_eq!(counts.get("used"), Some(&2), "counts every mounting container");
+        assert_eq!(
+            counts.get("unused"),
+            Some(&0),
+            "listed volumes get an explicit 0, not a missing entry"
+        );
+    }
+
+    #[test]
+    fn read_only_falls_back_to_the_mode_string() {
+        let mut m = mount("volume", Some("data"), "/d", None);
+        m.mode = Some("z,ro".into());
+        assert_eq!(mount_point_read_only_display(&m), "Yes");
+
+        m.mode = Some("z".into());
+        assert_eq!(mount_point_read_only_display(&m), "—");
+    }
+
+    #[test]
+    fn exposed_ports_and_volumes_render_sorted() {
+        assert_eq!(
+            sorted_csv_display(&Some(vec!["80/tcp".into(), "22/tcp".into()])),
+            "22/tcp, 80/tcp"
+        );
+        assert_eq!(sorted_csv_display(&Some(vec![])), "—");
+        assert_eq!(sorted_csv_display(&None), "—");
+    }
+
+    #[test]
+    fn ipam_config_splits_into_ipv4_and_ipv6_columns() {
+        let ipam = Some(Ipam {
+            config: Some(vec![
+                bollard::models::IpamConfig {
+                    subnet: Some("172.18.0.0/16".into()),
+                    gateway: Some("172.18.0.1".into()),
+                    ..Default::default()
+                },
+                bollard::models::IpamConfig {
+                    subnet: Some("fd00::/64".into()),
+                    gateway: Some("fd00::1".into()),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        });
+
+        let (v4_sub, v4_gw, v6_sub, v6_gw) = ipam_columns(&ipam);
+
+        assert_eq!(v4_sub, "172.18.0.0/16");
+        assert_eq!(v4_gw, "172.18.0.1");
+        assert_eq!(v6_sub, "fd00::/64");
+        assert_eq!(v6_gw, "fd00::1");
+        assert_eq!(ipam_columns(&None), ("—".into(), "—".into(), "—".into(), "—".into()));
+    }
+
+    #[test]
+    fn image_layers_are_ordered_base_first() {
+        let history = vec![
+            ImageHistoryResponseItem { created_by: "newest".into(), size: 10, ..Default::default() },
+            ImageHistoryResponseItem { created_by: "oldest".into(), size: 20, ..Default::default() },
+        ];
+
+        let layers = image_layers_from_history(history);
+
+        assert_eq!(layers[0].order, 1);
+        assert_eq!(layers[0].layer, "oldest", "Docker returns newest-first");
+        assert_eq!(layers[1].order, 2);
+        assert_eq!(layers[1].layer, "newest");
+    }
+
+    #[test]
+    fn system_networks_sort_ahead_of_user_networks() {
+        let rows = network_rows_from_list(vec![
+            Network { name: Some("app_net".into()), ..Default::default() },
+            Network { name: Some("bridge".into()), ..Default::default() },
+        ]);
+        assert_eq!(rows[0].name, "bridge");
+        assert!(rows[0].is_system);
+        assert!(!rows[1].is_system);
     }
 }

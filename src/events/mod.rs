@@ -81,8 +81,6 @@ pub enum AppEvent {
     Terminal(Event),
     /// Results and signals from the Docker worker.
     Docker(DockerEvent),
-    /// Periodic tick for refresh animations or polling fallbacks.
-    Tick,
 }
 
 /// Background Docker operations report through these variants.

@@ -54,6 +54,14 @@ mod render_tests {
     }
 
     #[test]
+    fn global_hints_reach_the_footer() {
+        let mut state = containers_list();
+        let frame = render(&mut state);
+        assert!(frame.contains("Enter: details"), "global hints are rendered");
+        assert!(frame.contains("q: quit"));
+    }
+
+    #[test]
     fn confirmation_dialog_renders_action_and_container() {
         let mut state = containers_list();
         state.container_action_confirm = Some(PendingContainerAction {

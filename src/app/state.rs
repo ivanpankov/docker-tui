@@ -42,7 +42,6 @@ pub struct AppState {
     pub table_state: TableState,
     /// Data rows visible in the last table paint (for PageUp/PageDown step).
     pub table_viewport_rows: usize,
-    pub status_line: String,
     pub error_banner: Option<String>,
     /// `None` until [`crate::events::DockerEvent::VolumeMountsLoaded`] for the open volume.
     pub volume_mount_users: Option<Vec<VolumeContainerMountRow>>,
@@ -111,7 +110,6 @@ impl AppState {
             volumes: Vec::new(),
             table_state: TableState::default().with_selected(0),
             table_viewport_rows: 8,
-            status_line: String::new(),
             error_banner: None,
             volume_mount_users: None,
             volume_mount_users_volume: None,

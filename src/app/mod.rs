@@ -62,29 +62,33 @@ pub async fn run() -> Result<()> {
     let _worker = spawn_docker_worker(docker, app_tx.clone(), worker_cmd_rx);
 
     let mut state = AppState::new();
-    state.status_line =
-        "1-5: tab · Tab: cycle · ↑↓ j/k · PgUp/Dn · Enter: details · r: refresh · q: quit"
-            .to_string();
-
-    let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
 
     let result: Result<()> = loop {
         terminal
             .draw(|f| ui::draw(f, &mut state))
             .context("draw frame")?;
 
-        tokio::select! {
-            Some(event) = app_rx.recv() => {
-                match handle_app_event(
-                    event,
-                    &mut state,
-                    &worker_cmd_tx,
-                ) {
-                    LoopCtl::Continue => {}
-                    LoopCtl::Quit => break Ok(()),
-                }
+        // Block for one event, then drain whatever else is already queued before painting again.
+        // A refresh pushes five events (dashboard plus four lists) in a burst; handling them one
+        // repaint at a time meant five full redraws for a single poll, and any key held down
+        // repainted per keystroke.
+        let Some(event) = app_rx.recv().await else {
+            break Ok(()); // every sender dropped: nothing can arrive again
+        };
+        let mut events = vec![event];
+        while let Ok(next) = app_rx.try_recv() {
+            events.push(next);
+        }
+
+        let mut quit = false;
+        for event in events {
+            if let LoopCtl::Quit = handle_app_event(event, &mut state, &worker_cmd_tx) {
+                quit = true;
+                break;
             }
-            _ = tick.tick() => {}
+        }
+        if quit {
+            break Ok(());
         }
     };
 
@@ -500,7 +504,6 @@ fn handle_app_event(
             }
             LoopCtl::Continue
         }
-        AppEvent::Tick => LoopCtl::Continue,
     }
 }
 

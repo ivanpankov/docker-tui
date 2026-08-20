@@ -19,6 +19,11 @@ use crate::docker::types::{
 };
 use crate::events::{AppScreen, ContainerDetailTab, MainView};
 
+/// Shortcuts available on every list screen. Fixed text, so it lives here rather than in
+/// [`AppState`], where it used to sit as a field that was assigned once and never changed.
+const GLOBAL_HINTS: &str =
+    "1-5: tab · Tab: cycle · ↑↓ j/k · PgUp/Dn · Enter: details · r: refresh · q: quit";
+
 fn footer_lines(state: &AppState) -> Vec<Line<'static>> {
     if let Some(name) = &state.volume_remove_pending {
         let t = truncate_chars(name, 48);
@@ -71,13 +76,13 @@ fn footer_lines(state: &AppState) -> Vec<Line<'static>> {
     }
     if state.screen == AppScreen::List && state.view == MainView::Containers {
         return vec![
-            footer_single_line(&state.status_line),
+            footer_single_line(GLOBAL_HINTS),
             footer_single_line(
                 "s: start · t: stop · p: pause · u: unpause · K: kill (confirm) · d: remove (confirm)",
             ),
         ];
     }
-    vec![footer_single_line(&state.status_line)]
+    vec![footer_single_line(GLOBAL_HINTS)]
 }
 
 pub fn draw(frame: &mut Frame<'_>, state: &mut AppState) {
