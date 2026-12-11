@@ -93,11 +93,11 @@
 === list Containers ===
 | 1 Dashboard ·  2 Containers  · 3 Images · 4 Networks · 5 Volumes|
 ||
-|  NAME                           IMAGE                          STACK                          STATE      STATUS|
-|  web                            nginx:latest                   app                            running    Up 3 minutes                    ▲|
-|  db                             postgres:16                    app                            exited     Exited (0)                      █|
-|                                                                                                                                          █|
-|                                                                                                                                          █|
+|  NAME                                           IMAGE                                         STATE      STATUS|
+|  ▾ app                                          2 containers                                             1/2 running                     ▲|
+|    ├─ web                                       nginx:latest                                  running    Up 3 minutes                    █|
+|    └─ db                                        postgres:16                                   exited     Exited (0)                      █|
+|  proxy                                          traefik:3                                     running    Up 2 hours                      █|
 |                                                                                                                                          █|
 |                                                                                                                                          █|
 |                                                                                                                                          █|
@@ -135,7 +135,7 @@
 |                                                                                                                                          ▼|
 ||
 | 1-5: tab · Tab: cycle · ↑↓ j/k · PgUp/Dn · Enter: details · r: refresh · q: quit|
-| s: start · t: stop · p: pause · u: unpause · K: kill (confirm) · d: remove (confirm)|
+| s: start · t: stop · p: pause · u: unpause · K: kill · d: remove (both confirm) · Space/Enter ←→ h/l: fold stack|
 === detail Containers ===
 | 1 Dashboard ·  2 Containers  · 3 Images · 4 Networks · 5 Volumes|
 ||
@@ -875,11 +875,11 @@
 === container action pending ===
 | 1 Dashboard ·  2 Containers  · 3 Images · 4 Networks · 5 Volumes|
 ||
-|  NAME                           IMAGE                          STACK                          STATE      STATUS|
-|  web                            nginx:latest                   app                            running    Up 3 minutes                    ▲|
-|  db                             postgres:16                    app                            exited     Exited (0)                      █|
-|                                                                                                                                          █|
-|                                                                                                                                          █|
+|  NAME                                           IMAGE                                         STATE      STATUS|
+|  ▾ app                                          2 containers                                             1/2 running                     ▲|
+|    ├─ web                                       nginx:latest                                  running    Up 3 minutes                    █|
+|    └─ db                                        postgres:16                                   exited     Exited (0)                      █|
+|  proxy                                          traefik:3                                     running    Up 2 hours                      █|
 |                                                                                                                                          █|
 |                                                                                                                                          █|
 |                                                                                                                                          █|
@@ -918,3 +918,95 @@
 |                                                                                                                                          ▼|
 ||
 | Container action (abc123456789)… · please wait|
+=== containers stack header selected ===
+| 1 Dashboard ·  2 Containers  · 3 Images · 4 Networks · 5 Volumes|
+||
+|  NAME                                           IMAGE                                         STATE      STATUS|
+|  ▾ app                                          2 containers                                             1/2 running                     ▲|
+|    ├─ web                                       nginx:latest                                  running    Up 3 minutes                    █|
+|    └─ db                                        postgres:16                                   exited     Exited (0)                      █|
+|  proxy                                          traefik:3                                     running    Up 2 hours                      █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          ▼|
+||
+| 1-5: tab · Tab: cycle · ↑↓ j/k · PgUp/Dn · Enter: details · r: refresh · q: quit|
+| s: start · t: stop · p: pause · u: unpause · K: kill · d: remove (both confirm) · Space/Enter ←→ h/l: fold stack|
+=== containers stack folded ===
+| 1 Dashboard ·  2 Containers  · 3 Images · 4 Networks · 5 Volumes|
+||
+|  NAME                                           IMAGE                                         STATE      STATUS|
+|  ▸ app                                          2 containers                                             1/2 running                     ▲|
+|  proxy                                          traefik:3                                     running    Up 2 hours                      █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          █|
+|                                                                                                                                          ▼|
+||
+| 1-5: tab · Tab: cycle · ↑↓ j/k · PgUp/Dn · Enter: details · r: refresh · q: quit|
+| s: start · t: stop · p: pause · u: unpause · K: kill · d: remove (both confirm) · Space/Enter ←→ h/l: fold stack|

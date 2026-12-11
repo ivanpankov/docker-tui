@@ -1,6 +1,6 @@
 mod state;
 
-pub use state::{AppState, PendingContainerAction, Scroll};
+pub use state::{AppState, ContainerListRow, PendingContainerAction, Scroll, TreePos};
 
 use std::io::stdout;
 
@@ -103,8 +103,7 @@ enum LoopCtl {
 }
 
 fn selected_container_id(state: &AppState) -> Option<String> {
-    let i = state.table_state.selected()?;
-    state.containers.get(i).map(|c| c.id.clone())
+    state.selected_container().map(|c| c.id.clone())
 }
 
 /// Containers-list shortcut. Recoverable actions go straight to the worker; destructive ones
@@ -121,11 +120,8 @@ fn request_container_lifecycle(
     if state.container_action_pending.is_some() || state.container_action_confirm.is_some() {
         return;
     }
-    let Some(c) = state
-        .table_state
-        .selected()
-        .and_then(|i| state.containers.get(i))
-    else {
+    // `None` on a stack header, so no lifecycle key can act on a group by accident.
+    let Some(c) = state.selected_container() else {
         return;
     };
     let container_id = c.full_id.clone();
@@ -279,12 +275,10 @@ fn handle_app_event(
                     state.dashboard = Some(snapshot);
                 }
                 DockerEvent::ContainersLoaded(rows) => {
-                    state.containers = rows;
-                    state.clamp_selection();
+                    state.set_containers(rows);
                     if state.screen == AppScreen::Detail
                         && state.view == MainView::Containers
-                        && let Some(i) = state.table_state.selected()
-                        && let Some(c) = state.containers.get(i)
+                        && let Some(c) = state.selected_container().cloned()
                     {
                         let same = state.container_inspect_id.as_deref() == Some(c.id.as_str());
                         if !same {
@@ -717,6 +711,10 @@ fn handle_terminal(
                             }
                         }
                     } else if state.view == MainView::Containers {
+                        if state.selected_stack_header().is_some() {
+                            state.toggle_selected_stack();
+                            return LoopCtl::Continue;
+                        }
                         state.container_detail_scroll = 0;
                         state.container_detail_tab = ContainerDetailTab::Details;
                         state.container_logs = None;
@@ -728,8 +726,7 @@ fn handle_terminal(
                         state.container_stats_for_id = None;
                         state.container_stats_scroll = 0;
                         if state.open_detail()
-                            && let Some(i) = state.table_state.selected()
-                            && let Some(c) = state.containers.get(i)
+                            && let Some(c) = state.selected_container().cloned()
                         {
                             state.container_inspect_id = Some(c.id.clone());
                             state.container_inspect = None;
@@ -740,6 +737,21 @@ fn handle_terminal(
                     } else if state.view != MainView::Dashboard {
                         let _ = state.open_detail();
                     }
+                }
+                KeyCode::Char(' ')
+                    if state.screen == AppScreen::List && state.view == MainView::Containers =>
+                {
+                    state.toggle_selected_stack();
+                }
+                KeyCode::Left | KeyCode::Char('h')
+                    if state.screen == AppScreen::List && state.view == MainView::Containers =>
+                {
+                    state.set_selected_stack_collapsed(true);
+                }
+                KeyCode::Right | KeyCode::Char('l')
+                    if state.screen == AppScreen::List && state.view == MainView::Containers =>
+                {
+                    state.set_selected_stack_collapsed(false);
                 }
                 KeyCode::Down | KeyCode::Char('j') => state.scroll(Scroll::LineDown),
                 KeyCode::Up | KeyCode::Char('k') => state.scroll(Scroll::LineUp),
@@ -758,8 +770,7 @@ fn handle_terminal(
                     if state.screen == AppScreen::Detail
                         && state.view == MainView::Containers
                         && state.container_detail_tab == ContainerDetailTab::Inspect
-                        && let Some(i) = state.table_state.selected()
-                        && let Some(c) = state.containers.get(i)
+                        && let Some(c) = state.selected_container().cloned()
                     {
                         state.container_inspect = None;
                         state.container_inspect_json = None;
@@ -1029,6 +1040,94 @@ mod tests {
 
             assert!(state.container_action_confirm.is_none(), "{view:?}");
             assert!(rx.try_recv().is_err(), "{view:?}");
+        }
+    }
+
+    /// `[app]` header at row 0, then its members `web` and `db`.
+    fn stacked_list() -> AppState {
+        let mut state = containers_list();
+        for c in &mut state.containers {
+            c.stack = "app".into();
+        }
+        state.table_state.select(Some(0));
+        state
+    }
+
+    #[test]
+    fn lifecycle_keys_on_a_stack_header_do_nothing() {
+        for key in ['s', 't', 'p', 'u', 'K', 'd'] {
+            let (tx, mut rx) = channel();
+            let mut state = stacked_list();
+
+            press(&mut state, &tx, KeyCode::Char(key));
+
+            assert!(state.container_action_confirm.is_none(), "{key}");
+            assert!(state.container_action_pending.is_none(), "{key}");
+            assert!(rx.try_recv().is_err(), "{key} must not reach the worker");
+        }
+    }
+
+    #[test]
+    fn enter_on_a_stack_header_folds_instead_of_opening_detail() {
+        let (tx, mut rx) = channel();
+        let mut state = stacked_list();
+
+        press(&mut state, &tx, KeyCode::Enter);
+
+        assert_eq!(state.screen, AppScreen::List);
+        assert!(state.collapsed_stacks.contains("app"));
+        assert!(rx.try_recv().is_err(), "no inspect fetch for a header");
+
+        press(&mut state, &tx, KeyCode::Char(' '));
+        assert!(state.collapsed_stacks.is_empty(), "Space unfolds again");
+    }
+
+    #[test]
+    fn h_folds_from_a_member_and_l_unfolds() {
+        let (tx, _rx) = channel();
+        let mut state = stacked_list();
+        state.table_state.select(Some(2)); // second member
+
+        press(&mut state, &tx, KeyCode::Char('h'));
+        assert!(state.collapsed_stacks.contains("app"));
+        assert_eq!(state.table_state.selected(), Some(0), "back on the header");
+
+        press(&mut state, &tx, KeyCode::Right);
+        assert!(state.collapsed_stacks.is_empty());
+    }
+
+    #[test]
+    fn lifecycle_keys_on_a_stack_member_act_on_that_member() {
+        let (tx, _rx) = channel();
+        let mut state = stacked_list();
+        state.table_state.select(Some(2)); // row 2 is the second container, not containers[2]
+        let expected = state.containers[1].full_id.clone();
+
+        press(&mut state, &tx, KeyCode::Char('K'));
+
+        assert_eq!(
+            state
+                .container_action_confirm
+                .as_ref()
+                .map(|p| &p.container_id),
+            Some(&expected)
+        );
+    }
+
+    #[test]
+    fn opening_a_member_inspects_that_member() {
+        let (tx, mut rx) = channel();
+        let mut state = stacked_list();
+        state.table_state.select(Some(1));
+
+        press(&mut state, &tx, KeyCode::Enter);
+
+        assert_eq!(state.screen, AppScreen::Detail);
+        match rx.try_recv().expect("inspect requested") {
+            WorkerCommand::FetchContainerInspect { container_id } => {
+                assert_eq!(container_id, "aaaaaaaaaaaa")
+            }
+            other => panic!("unexpected command: {other:?}"),
         }
     }
 

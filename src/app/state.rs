@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashSet};
+
 use ratatui::widgets::TableState;
 
 use crate::docker::types::{
@@ -16,6 +18,32 @@ pub struct PendingContainerAction {
     /// `<short id> — <names>` for the dialog, captured when the key was pressed so a background
     /// refresh reordering the list cannot change what the dialog claims to act on.
     pub label: String,
+}
+
+/// Where a container row sits in the grouped list, so the renderer can draw the tree branch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TreePos {
+    /// Not part of any stack: drawn flush left, after all stacks.
+    Standalone,
+    /// A stack member with more members below it.
+    Member,
+    /// The last member of its stack.
+    LastMember,
+}
+
+/// One visible row of the Containers list. The list is grouped by stack, so the table selection
+/// indexes these rows, not [`AppState::containers`] — use [`AppState::selected_container`] rather
+/// than indexing `containers` with the selection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ContainerListRow {
+    Stack {
+        name: String,
+        total: usize,
+        running: usize,
+        collapsed: bool,
+    },
+    /// `index` points into [`AppState::containers`].
+    Container { index: usize, pos: TreePos },
 }
 
 /// A scroll request from the keyboard, before it is resolved against the current screen. Each
@@ -80,7 +108,11 @@ pub struct AppState {
     /// Short image ID from the list row for this request (stale-while-revalidate on list refresh).
     pub image_detail_ref: Option<String>,
     pub dashboard: Option<DashboardSnapshot>,
+    /// Containers in engine order. Displayed grouped by stack; see [`Self::container_list_rows`].
     pub containers: Vec<ContainerRow>,
+    /// Stacks folded on the Containers list. Keyed by name so the fold survives list refreshes
+    /// and tab switches; a name whose stack has gone away is simply never matched again.
+    pub collapsed_stacks: HashSet<String>,
     pub images: Vec<ImageRow>,
     pub networks: Vec<NetworkRow>,
     pub volumes: Vec<VolumeRow>,
@@ -150,6 +182,7 @@ impl AppState {
             image_detail_ref: None,
             dashboard: None,
             containers: Vec::new(),
+            collapsed_stacks: HashSet::new(),
             images: Vec::new(),
             networks: Vec::new(),
             volumes: Vec::new(),
@@ -185,14 +218,159 @@ impl AppState {
     pub fn selected_len(&self) -> usize {
         match self.view {
             MainView::Dashboard => 0,
-            MainView::Containers => self.containers.len(),
+            MainView::Containers => self.container_list_rows().len(),
             MainView::Images => self.images.len(),
             MainView::Networks => self.networks.len(),
             MainView::Volumes => self.volumes.len(),
         }
     }
 
-    /// Call after switching tabs: return to list, scroll to top, selection to first row.
+    /// The Containers list as displayed: one header per stack (sorted by name) followed by its
+    /// members unless folded, then standalone containers. Members keep the engine's order.
+    ///
+    /// Derived on every call rather than cached: `containers` is assigned directly by the event
+    /// loop and by tests, and a cached copy would silently go stale behind either.
+    pub fn container_list_rows(&self) -> Vec<ContainerListRow> {
+        let mut stacks: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut standalone = Vec::new();
+        for (i, c) in self.containers.iter().enumerate() {
+            match c.stack_name() {
+                Some(name) => stacks.entry(name).or_default().push(i),
+                None => standalone.push(i),
+            }
+        }
+
+        let mut rows = Vec::with_capacity(stacks.len() + self.containers.len());
+        for (name, members) in stacks {
+            let collapsed = self.collapsed_stacks.contains(name);
+            rows.push(ContainerListRow::Stack {
+                name: name.to_string(),
+                total: members.len(),
+                running: members
+                    .iter()
+                    .filter(|&&i| self.containers[i].running)
+                    .count(),
+                collapsed,
+            });
+            if !collapsed {
+                let last = members.len() - 1;
+                rows.extend(members.into_iter().enumerate().map(|(n, index)| {
+                    let pos = if n == last {
+                        TreePos::LastMember
+                    } else {
+                        TreePos::Member
+                    };
+                    ContainerListRow::Container { index, pos }
+                }));
+            }
+        }
+        rows.extend(
+            standalone
+                .into_iter()
+                .map(|index| ContainerListRow::Container {
+                    index,
+                    pos: TreePos::Standalone,
+                }),
+        );
+        rows
+    }
+
+    /// The container under the Containers-list selection, or `None` when nothing is selected or
+    /// the selection is a stack header. Every lifecycle shortcut and detail fetch resolves its
+    /// target through here, which is what keeps them inert on a header.
+    pub fn selected_container(&self) -> Option<&ContainerRow> {
+        let i = self.table_state.selected()?;
+        match self.container_list_rows().get(i)? {
+            ContainerListRow::Container { index, .. } => self.containers.get(*index),
+            ContainerListRow::Stack { .. } => None,
+        }
+    }
+
+    /// Name of the stack whose header is selected, or `None` on a container row.
+    pub fn selected_stack_header(&self) -> Option<String> {
+        let i = self.table_state.selected()?;
+        match self.container_list_rows().get(i)? {
+            ContainerListRow::Stack { name, .. } => Some(name.clone()),
+            ContainerListRow::Container { .. } => None,
+        }
+    }
+
+    /// Folds or unfolds the stack under the selection. On a member row, folding acts on the
+    /// member's own stack and moves the selection up to its header, since the selected row is
+    /// about to disappear; unfolding from a member is a no-op (its stack is already open).
+    pub fn set_selected_stack_collapsed(&mut self, collapsed: bool) {
+        let name = match self.selected_stack_header() {
+            Some(name) => name,
+            None if collapsed => match self.selected_container().and_then(|c| c.stack_name()) {
+                Some(name) => name.to_string(),
+                None => return,
+            },
+            None => return,
+        };
+        if collapsed {
+            self.collapsed_stacks.insert(name.clone());
+        } else {
+            self.collapsed_stacks.remove(&name);
+        }
+        self.select_stack_header(&name);
+    }
+
+    /// Flips the fold of the stack whose header is selected; does nothing on a container row.
+    pub fn toggle_selected_stack(&mut self) {
+        if let Some(name) = self.selected_stack_header() {
+            let collapse = !self.collapsed_stacks.contains(&name);
+            self.set_selected_stack_collapsed(collapse);
+        }
+    }
+
+    fn select_stack_header(&mut self, name: &str) {
+        let at = self
+            .container_list_rows()
+            .iter()
+            .position(|r| matches!(r, ContainerListRow::Stack { name: n, .. } if n == name));
+        if let Some(at) = at {
+            self.table_state.select(Some(at));
+        }
+    }
+
+    /// Replaces the container list, keeping the selection on the same container (or stack
+    /// header) when the Containers tab is showing. With grouping, a container started in an
+    /// earlier stack shifts every row below it; keeping the old index would silently move the
+    /// selection — and an open detail panel — onto a different container.
+    pub fn set_containers(&mut self, rows: Vec<ContainerRow>) {
+        enum Was {
+            Stack(String),
+            Container(String),
+        }
+        let was = if self.view == MainView::Containers {
+            self.selected_stack_header().map(Was::Stack).or_else(|| {
+                self.selected_container()
+                    .map(|c| Was::Container(c.full_id.clone()))
+            })
+        } else {
+            None
+        };
+
+        self.containers = rows;
+
+        if let Some(was) = was {
+            let at = self
+                .container_list_rows()
+                .iter()
+                .position(|r| match (r, &was) {
+                    (ContainerListRow::Stack { name, .. }, Was::Stack(want)) => name == want,
+                    (ContainerListRow::Container { index, .. }, Was::Container(want)) => {
+                        self.containers[*index].full_id == *want
+                    }
+                    _ => false,
+                });
+            if let Some(at) = at {
+                self.table_state.select(Some(at));
+            }
+        }
+        self.clamp_selection();
+    }
+
     /// Call after switching tabs: return to list, scroll to top, selection to first row.
     pub fn reset_tab_scroll(&mut self) {
         self.close_detail();
@@ -294,8 +472,7 @@ impl AppState {
         match self.view {
             MainView::Dashboard => String::new(),
             MainView::Containers => self
-                .containers
-                .get(i)
+                .selected_container()
                 .map(|c| format!("{} — {}", c.id, c.names))
                 .unwrap_or_else(|| "—".into()),
             MainView::Images => self
@@ -359,6 +536,10 @@ impl AppState {
     /// Opens detail when on a resource tab with a selected row. Returns false if nothing opened.
     pub fn open_detail(&mut self) -> bool {
         if self.view == MainView::Dashboard || self.selected_len() == 0 {
+            return false;
+        }
+        // A stack header has no detail screen of its own.
+        if self.view == MainView::Containers && self.selected_container().is_none() {
             return false;
         }
         self.screen = AppScreen::Detail;
@@ -649,6 +830,185 @@ mod tests {
         assert!(state.container_action_pending.is_none());
         assert_eq!(state.table_state.offset(), 0);
         assert_eq!(state.table_state.selected(), Some(0));
+    }
+
+    fn container(name: &str, stack: &str, running: bool) -> ContainerRow {
+        ContainerRow {
+            id: format!("{name:0<12}"),
+            full_id: format!("{name:0<64}"),
+            names: name.into(),
+            stack: stack.into(),
+            image: "alpine".into(),
+            state: if running { "running" } else { "exited" }.into(),
+            status: "—".into(),
+            running,
+            created: "—".into(),
+        }
+    }
+
+    /// Engine order deliberately interleaves stacks and standalone containers.
+    fn grouped_list() -> AppState {
+        let mut state = AppState::new();
+        state.view = MainView::Containers;
+        state.screen = AppScreen::List;
+        state.containers = vec![
+            container("web", "shop", true),
+            container("lone", "—", true),
+            container("api", "blog", false),
+            container("db", "shop", false),
+        ];
+        state.table_state.select(Some(0));
+        state
+    }
+
+    fn names(state: &AppState) -> Vec<String> {
+        state
+            .container_list_rows()
+            .iter()
+            .map(|r| match r {
+                ContainerListRow::Stack { name, .. } => format!("[{name}]"),
+                ContainerListRow::Container { index, .. } => state.containers[*index].names.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn containers_group_under_sorted_stack_headers_with_standalone_last() {
+        let state = grouped_list();
+        assert_eq!(
+            names(&state),
+            ["[blog]", "api", "[shop]", "web", "db", "lone"],
+            "stacks by name, members in engine order, standalone at the end"
+        );
+
+        let rows = state.container_list_rows();
+        assert_eq!(
+            rows[2],
+            ContainerListRow::Stack {
+                name: "shop".into(),
+                total: 2,
+                running: 1,
+                collapsed: false,
+            }
+        );
+        assert!(matches!(
+            rows[3],
+            ContainerListRow::Container {
+                pos: TreePos::Member,
+                ..
+            }
+        ));
+        assert!(matches!(
+            rows[4],
+            ContainerListRow::Container {
+                pos: TreePos::LastMember,
+                ..
+            }
+        ));
+        assert!(matches!(
+            rows[5],
+            ContainerListRow::Container {
+                pos: TreePos::Standalone,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_stack_header_is_not_a_container() {
+        let mut state = grouped_list();
+        state.table_state.select(Some(2));
+        assert!(state.selected_container().is_none());
+        assert_eq!(state.selected_stack_header().as_deref(), Some("shop"));
+        assert!(!state.open_detail(), "a header has no detail screen");
+
+        state.table_state.select(Some(3));
+        assert_eq!(
+            state.selected_container().map(|c| c.names.as_str()),
+            Some("web")
+        );
+    }
+
+    #[test]
+    fn folding_a_stack_hides_its_members_and_keeps_its_header_selected() {
+        let mut state = grouped_list();
+        state.table_state.select(Some(2));
+
+        state.toggle_selected_stack();
+        assert_eq!(names(&state), ["[blog]", "api", "[shop]", "lone"]);
+        assert_eq!(state.table_state.selected(), Some(2));
+
+        state.toggle_selected_stack();
+        assert_eq!(
+            names(&state),
+            ["[blog]", "api", "[shop]", "web", "db", "lone"]
+        );
+        assert_eq!(state.table_state.selected(), Some(2));
+    }
+
+    #[test]
+    fn folding_from_a_member_moves_the_selection_to_its_header() {
+        let mut state = grouped_list();
+        state.table_state.select(Some(4)); // db, inside shop
+
+        state.set_selected_stack_collapsed(true);
+
+        assert!(state.collapsed_stacks.contains("shop"));
+        assert_eq!(state.selected_stack_header().as_deref(), Some("shop"));
+    }
+
+    #[test]
+    fn folding_keys_ignore_standalone_containers_and_unfolding_members() {
+        let mut state = grouped_list();
+        state.table_state.select(Some(5)); // lone
+        state.set_selected_stack_collapsed(true);
+        state.toggle_selected_stack();
+        assert!(state.collapsed_stacks.is_empty());
+        assert_eq!(state.table_state.selected(), Some(5));
+
+        state.table_state.select(Some(3)); // web
+        state.set_selected_stack_collapsed(false);
+        assert_eq!(state.table_state.selected(), Some(3), "already unfolded");
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_same_container_selected_when_rows_shift() {
+        let mut state = grouped_list();
+        state.table_state.select(Some(4)); // db
+        let mut rows = state.containers.clone();
+        // A new stack sorting ahead of everything pushes db two rows down.
+        rows.push(container("cache", "aaa", true));
+
+        state.set_containers(rows);
+
+        assert_eq!(
+            state.selected_container().map(|c| c.names.as_str()),
+            Some("db")
+        );
+    }
+
+    #[test]
+    fn a_refresh_keeps_a_selected_header_and_its_fold() {
+        let mut state = grouped_list();
+        state.table_state.select(Some(2));
+        state.toggle_selected_stack();
+        let mut rows = state.containers.clone();
+        rows.push(container("cache", "aaa", true));
+
+        state.set_containers(rows);
+
+        assert_eq!(state.selected_stack_header().as_deref(), Some("shop"));
+        assert!(!names(&state).contains(&"web".to_string()), "still folded");
+    }
+
+    #[test]
+    fn a_refresh_on_another_tab_leaves_its_selection_alone() {
+        let mut state = list_of(10);
+        state.table_state.select(Some(7));
+
+        state.set_containers(vec![container("web", "shop", true)]);
+
+        assert_eq!(state.table_state.selected(), Some(7), "volumes selection");
     }
 
     #[test]

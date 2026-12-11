@@ -72,7 +72,7 @@ pub(super) fn footer_lines(state: &AppState) -> Vec<Line<'static>> {
         return vec![
             footer_single_line(GLOBAL_HINTS),
             footer_single_line(
-                "s: start · t: stop · p: pause · u: unpause · K: kill (confirm) · d: remove (confirm)",
+                "s: start · t: stop · p: pause · u: unpause · K: kill · d: remove (both confirm) · Space/Enter ←→ h/l: fold stack",
             ),
         ];
     }

@@ -22,7 +22,9 @@ Five tabs, each with a full-screen detail view behind `Enter`:
 
 - **Dashboard** — resource counts, host facts (OS, kernel, CPUs, memory), and engine details
   (version, root directory, storage/logging drivers, volume and network plugins).
-- **Containers** — name, image, stack, state, status. Detail splits into four sections: *Details*
+- **Containers** — name, image, state, status, grouped under one foldable header per stack
+  (with its container count and how many are running); standalone containers follow the
+  stacks. Folds persist across refreshes. Detail splits into four sections: *Details*
   (status, published ports, mounts, connected networks), *Logs* (recent stdout+stderr), *Inspect*
   (pretty-printed `docker inspect` JSON), and *Stats* (one-shot CPU and memory).
 - **Images** — ID, tag, size, age. Detail shows image metadata, the Dockerfile directives
@@ -96,8 +98,10 @@ single clear error instead of a stream of failed background polls.
 | `u` | Unpause |
 | `K` | Kill — asks for confirmation |
 | `d` | Remove — asks for confirmation |
+| `Enter` / `Space` | On a stack header: fold or unfold the stack |
+| `←` `h` / `→` `l` | Fold / unfold the stack (from a member, `←` folds its stack and jumps to the header) |
 
-`K` is deliberately Shift-K: plain `k` is vim-style *up* and must never be destructive.
+Lifecycle keys act on one container and do nothing on a stack header. `K` is deliberately Shift-K: plain `k` is vim-style *up* and must never be destructive.
 
 ### Any detail screen
 

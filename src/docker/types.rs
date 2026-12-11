@@ -42,6 +42,15 @@ pub struct ContainerRow {
     pub created: String,
 }
 
+impl ContainerRow {
+    /// The stack this container belongs to, or `None` for a standalone container. Missing values
+    /// become `"—"` at the client boundary, so this is the one place that turns that display
+    /// placeholder back into "no stack" instead of every caller comparing against it.
+    pub fn stack_name(&self) -> Option<&str> {
+        (self.stack != "—" && !self.stack.is_empty()).then_some(self.stack.as_str())
+    }
+}
+
 /// One row in the images table. One row per repo tag, so a multi-tag image appears several times
 /// with the same [`ImageRow::id`].
 #[derive(Clone, Debug, Eq, PartialEq)]

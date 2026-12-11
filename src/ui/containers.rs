@@ -11,41 +11,37 @@ use ratatui::{
     },
 };
 
-use crate::app::AppState;
+use crate::app::{AppState, ContainerListRow, TreePos};
 use crate::docker::types::ContainerRow;
 use crate::events::ContainerDetailTab;
 
 use super::{panel::*, text::*};
 
 pub(super) fn render_containers_table(frame: &mut Frame<'_>, area: Rect, state: &mut AppState) {
-    let row_count = state.containers.len();
-    let header_cells = ["NAME", "IMAGE", "STACK", "STATE", "STATUS"]
-        .iter()
-        .map(|h| {
-            Cell::from(*h).style(
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )
-        });
+    let list_rows = state.container_list_rows();
+    let row_count = list_rows.len();
+    // No STACK column: the stack is the group header now, and repeating it on every member row
+    // only took width away from NAME and IMAGE.
+    let header_cells = ["NAME", "IMAGE", "STATE", "STATUS"].iter().map(|h| {
+        Cell::from(*h).style(
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )
+    });
     let header = Row::new(header_cells);
 
-    let rows: Vec<Row> = state
-        .containers
+    let rows: Vec<Row> = list_rows
         .iter()
-        .map(|c: &ContainerRow| {
-            let row = Row::new(vec![
-                Cell::from(c.names.as_str()),
-                Cell::from(c.image.as_str()),
-                Cell::from(c.stack.as_str()),
-                Cell::from(c.state.as_str()),
-                Cell::from(c.status.as_str()),
-            ]);
-
-            if c.running {
-                row
-            } else {
-                row.style(Style::default().fg(Color::DarkGray))
+        .map(|r| match r {
+            ContainerListRow::Stack {
+                name,
+                total,
+                running,
+                collapsed,
+            } => stack_header_row(name, *total, *running, *collapsed),
+            ContainerListRow::Container { index, pos } => {
+                container_row(&state.containers[*index], *pos)
             }
         })
         .collect();
@@ -55,7 +51,6 @@ pub(super) fn render_containers_table(frame: &mut Frame<'_>, area: Rect, state: 
         [
             Constraint::Min(16),
             Constraint::Min(18),
-            Constraint::Min(12),
             Constraint::Length(10),
             Constraint::Length(32),
         ],
@@ -82,6 +77,48 @@ pub(super) fn render_containers_table(frame: &mut Frame<'_>, area: Rect, state: 
         &mut state.table_viewport_rows,
         false,
     );
+}
+
+/// A stack's group row: fold marker, name, and how much of it is up. Dimmed when nothing in the
+/// stack is running, matching how stopped container rows are drawn.
+fn stack_header_row(name: &str, total: usize, running: usize, collapsed: bool) -> Row<'static> {
+    let marker = if collapsed { '▸' } else { '▾' };
+    let noun = if total == 1 {
+        "container"
+    } else {
+        "containers"
+    };
+    let fg = if running == 0 {
+        Color::DarkGray
+    } else {
+        Color::Cyan
+    };
+    Row::new(vec![
+        Cell::from(format!("{marker} {name}")),
+        Cell::from(format!("{total} {noun}")),
+        Cell::from(""),
+        Cell::from(format!("{running}/{total} running")),
+    ])
+    .style(Style::default().fg(fg).add_modifier(Modifier::BOLD))
+}
+
+fn container_row(c: &ContainerRow, pos: TreePos) -> Row<'_> {
+    let branch = match pos {
+        TreePos::Standalone => "",
+        TreePos::Member => "  ├─ ",
+        TreePos::LastMember => "  └─ ",
+    };
+    let row = Row::new(vec![
+        Cell::from(format!("{branch}{}", c.names)),
+        Cell::from(c.image.as_str()),
+        Cell::from(c.state.as_str()),
+        Cell::from(c.status.as_str()),
+    ]);
+    if c.running {
+        row
+    } else {
+        row.style(Style::default().fg(Color::DarkGray))
+    }
 }
 
 /// Second-level tabs when viewing a container (keys `1`–`4` in detail).
@@ -341,17 +378,7 @@ pub(super) fn container_detail_panel_lines(
     full_width: usize,
 ) -> Vec<Line<'static>> {
     let text_cols = full_width.saturating_sub(4).max(8);
-    let Some(i) = state.table_state.selected() else {
-        return bordered_panel_from_inner_lines(
-            "Container details",
-            vec![Line::from(Span::styled(
-                "No container selected.",
-                Style::default().fg(Color::DarkGray),
-            ))],
-            full_width,
-        );
-    };
-    let Some(c) = state.containers.get(i) else {
+    let Some(c) = state.selected_container() else {
         return bordered_panel_from_inner_lines(
             "Container details",
             vec![Line::from(Span::styled(

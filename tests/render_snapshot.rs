@@ -84,6 +84,17 @@ fn populated() -> AppState {
             running: false,
             created: "2026-08-19 09:00:00".into(),
         },
+        ContainerRow {
+            id: "fed123456789".into(),
+            full_id: "fed123456789ff".into(),
+            names: "proxy".into(),
+            stack: "—".into(),
+            image: "traefik:3".into(),
+            state: "running".into(),
+            status: "Up 2 hours".into(),
+            running: true,
+            created: "2026-08-18 08:00:00".into(),
+        },
     ];
     s.images = vec![ImageRow {
         id: "aaa111222333".into(),
@@ -133,6 +144,15 @@ fn populated() -> AppState {
     s
 }
 
+/// Row of the first real item in a list. Containers are grouped by stack, so row 0 there is the
+/// `app` header and the first container (`web`) is row 1.
+fn first_item_row(view: MainView) -> usize {
+    match view {
+        MainView::Containers => 1,
+        _ => 0,
+    }
+}
+
 #[test]
 fn every_screen_matches_its_snapshot() {
     let mut out = Screens::default();
@@ -146,7 +166,7 @@ fn every_screen_matches_its_snapshot() {
         let mut s = populated();
         s.view = view;
         s.screen = AppScreen::List;
-        s.table_state.select(Some(0));
+        s.table_state.select(Some(first_item_row(view)));
         out.add(&format!("list {view:?}"), &mut s);
 
         s.screen = AppScreen::Detail;
@@ -163,7 +183,8 @@ fn every_screen_matches_its_snapshot() {
         let mut s = populated();
         s.view = MainView::Containers;
         s.screen = AppScreen::Detail;
-        s.table_state.select(Some(0));
+        s.table_state
+            .select(Some(first_item_row(MainView::Containers)));
         s.container_detail_tab = tab;
         s.container_inspect_id = Some("abc123456789".into());
         s.container_inspect = Some(ContainerInspectSnapshot {
@@ -264,9 +285,18 @@ fn every_screen_matches_its_snapshot() {
     let mut s = populated();
     s.view = MainView::Containers;
     s.screen = AppScreen::List;
-    s.table_state.select(Some(0));
+    s.table_state
+        .select(Some(first_item_row(MainView::Containers)));
     s.container_action_pending = Some("abc123456789".into());
     out.add("container action pending", &mut s);
+
+    let mut s = populated();
+    s.view = MainView::Containers;
+    s.screen = AppScreen::List;
+    s.table_state.select(Some(0));
+    out.add("containers stack header selected", &mut s);
+    s.collapsed_stacks.insert("app".into());
+    out.add("containers stack folded", &mut s);
 
     let golden =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/screens.txt");
